@@ -29,12 +29,14 @@
             <fileMode>0755</fileMode>
         </file>
         <file>
-            <source>README.md</source>
+            <source>../README.md</source>
             <outputDirectory>.</outputDirectory>
+            <destName>README.md</destName>
         </file>
         <file>
-            <source>INSTALL_LINUX.md</source>
+            <source>../INSTALL_LINUX.md</source>
             <outputDirectory>.</outputDirectory>
+            <destName>INSTALL_LINUX.md</destName>
         </file>
         <file>
             <source>gaebviewer.service</source>
@@ -54,4 +56,3 @@
     </fileSets>
 
 </assembly>
-
