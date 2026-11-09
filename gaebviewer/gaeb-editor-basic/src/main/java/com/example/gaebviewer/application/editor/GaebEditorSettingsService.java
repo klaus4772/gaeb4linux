@@ -4,6 +4,10 @@ import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorSettin
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorSettingOptionRepository;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorSettingsEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorSettingsRepository;
+import com.example.gaebviewer.infrastructure.editor.persistence.GaebAllowedUnitEntity;
+import com.example.gaebviewer.infrastructure.editor.persistence.GaebAllowedUnitRepository;
+import com.example.gaebviewer.infrastructure.editor.persistence.GaebInternalServiceEntity;
+import com.example.gaebviewer.infrastructure.editor.persistence.GaebInternalServiceRepository;
 import com.example.gaebviewer.infrastructure.editor.persistence.SettingOptionKey;
 import jakarta.persistence.EntityNotFoundException;
 import org.springframework.stereotype.Service;
@@ -18,11 +22,17 @@ public class GaebEditorSettingsService {
 
     private final GaebEditorSettingsRepository settingsRepository;
     private final GaebEditorSettingOptionRepository optionRepository;
+    private final GaebAllowedUnitRepository allowedUnitRepository;
+    private final GaebInternalServiceRepository internalServiceRepository;
 
     public GaebEditorSettingsService(GaebEditorSettingsRepository settingsRepository,
-                                     GaebEditorSettingOptionRepository optionRepository) {
+                                     GaebEditorSettingOptionRepository optionRepository,
+                                     GaebAllowedUnitRepository allowedUnitRepository,
+                                     GaebInternalServiceRepository internalServiceRepository) {
         this.settingsRepository = settingsRepository;
         this.optionRepository = optionRepository;
+        this.allowedUnitRepository = allowedUnitRepository;
+        this.internalServiceRepository = internalServiceRepository;
     }
 
     @Transactional(readOnly = true)
@@ -55,6 +65,101 @@ public class GaebEditorSettingsService {
         }
         int sortOrder = optionRepository.findMaxSortOrderByOptionKey(key).orElse(-1) + 1;
         return optionRepository.save(new GaebEditorSettingOptionEntity(UUID.randomUUID(), key, normalized, sortOrder));
+    }
+
+    @Transactional(readOnly = true)
+    public List<GaebAllowedUnitEntity> loadAllowedUnits() {
+        return allowedUnitRepository.findAllByOrderByUnitAsc();
+    }
+
+    public GaebAllowedUnitEntity addAllowedUnit(String unit, int dimension) {
+        String normalized = normalizeUnit(unit);
+        validateDimension(dimension);
+        if (allowedUnitRepository.findAll().stream()
+                .anyMatch(existing -> normalizeUnitForComparison(existing.getUnit())
+                        .equals(normalizeUnitForComparison(normalized)))) {
+            throw new IllegalArgumentException("Unit already exists or is equivalent: " + normalized);
+        }
+        return allowedUnitRepository.save(new GaebAllowedUnitEntity(UUID.randomUUID(), normalized, dimension));
+    }
+
+    public GaebAllowedUnitEntity updateAllowedUnit(UUID unitId, String unit, int dimension) {
+        GaebAllowedUnitEntity existing = allowedUnitRepository.findById(unitId)
+                .orElseThrow(() -> new EntityNotFoundException("No allowed unit found for id " + unitId));
+        String normalized = normalizeUnit(unit);
+        validateDimension(dimension);
+        boolean duplicate = allowedUnitRepository.findAll().stream()
+                .filter(candidate -> !candidate.getId().equals(unitId))
+                .anyMatch(candidate -> normalizeUnitForComparison(candidate.getUnit())
+                        .equals(normalizeUnitForComparison(normalized)));
+        if (duplicate) {
+            throw new IllegalArgumentException("Unit already exists or is equivalent: " + normalized);
+        }
+        existing.setUnit(normalized);
+        existing.setDimension(dimension);
+        return existing;
+    }
+
+    public void deleteAllowedUnit(UUID unitId) {
+        if (!allowedUnitRepository.existsById(unitId)) {
+            throw new EntityNotFoundException("No allowed unit found for id " + unitId);
+        }
+        allowedUnitRepository.deleteById(unitId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<GaebInternalServiceEntity> loadInternalServices() {
+        return internalServiceRepository.findAllByOrderByServiceNumberAsc();
+    }
+
+    public GaebInternalServiceEntity addInternalService(String serviceNumber, String shortText, String longText) {
+        String normalizedNumber = normalizeRequiredValue(serviceNumber, "Internal service number", 50);
+        String normalizedShortText = normalizeRequiredValue(shortText, "Internal service short text", 255);
+        String normalizedLongText = normalizeRequiredValue(longText, "Internal service long text", 4000);
+        if (internalServiceRepository.existsByServiceNumber(normalizedNumber)) {
+            throw new IllegalArgumentException("Internal service number already exists: " + normalizedNumber);
+        }
+        return internalServiceRepository.save(new GaebInternalServiceEntity(
+                UUID.randomUUID(), normalizedNumber, normalizedShortText, normalizedLongText));
+    }
+
+    public GaebInternalServiceEntity updateInternalService(
+            UUID serviceId, String serviceNumber, String shortText, String longText) {
+        GaebInternalServiceEntity existing = internalServiceRepository.findById(serviceId)
+                .orElseThrow(() -> new EntityNotFoundException("No internal service found for id " + serviceId));
+        String normalizedNumber = normalizeRequiredValue(serviceNumber, "Internal service number", 50);
+        String normalizedShortText = normalizeRequiredValue(shortText, "Internal service short text", 255);
+        String normalizedLongText = normalizeRequiredValue(longText, "Internal service long text", 4000);
+        if (!existing.getServiceNumber().equals(normalizedNumber)
+                && internalServiceRepository.existsByServiceNumber(normalizedNumber)) {
+            throw new IllegalArgumentException("Internal service number already exists: " + normalizedNumber);
+        }
+        existing.setServiceNumber(normalizedNumber);
+        existing.setShortText(normalizedShortText);
+        existing.setLongText(normalizedLongText);
+        return existing;
+    }
+
+    public void deleteInternalService(UUID serviceId) {
+        if (!internalServiceRepository.existsById(serviceId)) {
+            throw new EntityNotFoundException("No internal service found for id " + serviceId);
+        }
+        internalServiceRepository.deleteById(serviceId);
+    }
+
+    public static String normalizeUnitForComparison(String unit) {
+        if (unit == null) {
+            return "";
+        }
+        String normalized = unit.trim()
+                .toLowerCase(java.util.Locale.ROOT)
+                .replace('²', '2')
+                .replace('³', '3')
+                .replaceAll("\\s+", "");
+        return switch (normalized) {
+            case "st", "stk", "stck" -> "st";
+            default -> normalized;
+        };
     }
 
     @Transactional(readOnly = true)
@@ -134,5 +239,33 @@ public class GaebEditorSettingsService {
             throw new IllegalArgumentException("Option value must not be empty");
         }
         return normalized;
+    }
+
+    private String normalizeRequiredValue(String value, String fieldName, int maxLength) {
+        String normalized = value == null ? "" : value.trim();
+        if (normalized.isEmpty()) {
+            throw new IllegalArgumentException(fieldName + " must not be empty");
+        }
+        if (normalized.length() > maxLength) {
+            throw new IllegalArgumentException(fieldName + " must not exceed " + maxLength + " characters");
+        }
+        return normalized;
+    }
+
+    private String normalizeUnit(String value) {
+        String normalized = value == null ? "" : value.trim();
+        if (normalized.isEmpty()) {
+            throw new IllegalArgumentException("Unit must not be empty");
+        }
+        if (normalized.length() > 20) {
+            throw new IllegalArgumentException("Unit must not exceed 20 characters");
+        }
+        return normalized;
+    }
+
+    private void validateDimension(int dimension) {
+        if (dimension < 0 || dimension > 3) {
+            throw new IllegalArgumentException("Dimension must be between 0 and 3");
+        }
     }
 }

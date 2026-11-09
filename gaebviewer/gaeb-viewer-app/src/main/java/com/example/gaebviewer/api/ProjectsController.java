@@ -95,13 +95,6 @@ public class ProjectsController {
         return downloadBytes(fileName, editorApplicationService.exportOriginalBytes(id));
     }
 
-    @GetMapping("/{id}/working")
-    public ResponseEntity<byte[]> downloadWorking(@PathVariable("id") UUID id) {
-        GaebDocumentEntity document = requireDocument(id);
-        String fileName = document.getWorkingFilename() == null ? "working.gaeb" : document.getWorkingFilename();
-        return downloadBytes(fileName, editorApplicationService.exportWorkingBytes(id));
-    }
-
     @GetMapping("/{id}/positions")
     public List<PositionDto> getPositions(@PathVariable("id") UUID id) {
         requireDocument(id);

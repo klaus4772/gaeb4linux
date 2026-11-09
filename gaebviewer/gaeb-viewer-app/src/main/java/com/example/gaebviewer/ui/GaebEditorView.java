@@ -1,8 +1,10 @@
 package com.example.gaebviewer.ui;
 
 import com.example.gaebviewer.application.editor.EditorApplicationService;
+import com.example.gaebviewer.application.editor.HierarchyStageCreateCommand;
 import com.example.gaebviewer.application.editor.GaebEditorSettingsService;
 import com.example.gaebviewer.application.editor.GaebMasterDataService;
+import com.example.gaebviewer.application.editor.GaebEditorSettingsService;
 import com.example.gaebviewer.application.editor.NamedMasterData;
 import com.example.gaebviewer.application.editor.NewLvCreationCommand;
 import com.example.gaebviewer.application.editor.NewLvOzLevelCommand;
@@ -12,12 +14,17 @@ import com.example.gaebviewer.application.editor.ProjectNumberService;
 import com.example.gaebviewer.application.gaeb.GaebExportFormat;
 import com.example.gaebviewer.application.gaeb.GaebExportService;
 import com.example.gaebviewer.application.gaeb.GaebFormatConverter;
+import com.example.gaebviewer.application.gaeb.GaebInfoTagReader;
 import com.example.gaebviewer.application.gaeb.GaebPdfExportService;
 import com.example.gaebviewer.application.gaeb.GaebSchemaVersion;
 import com.example.gaebviewer.application.gaeb.PriceNumberParser;
 import com.example.gaebviewer.domain.GaebPosition;
+import com.example.gaebviewer.domain.GaebPriceCalculator;
 import com.example.gaebviewer.domain.GaebTextComplement;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebDocumentEntity;
+import com.example.gaebviewer.infrastructure.editor.persistence.GaebAllowedUnitEntity;
+import com.example.gaebviewer.infrastructure.editor.persistence.GaebInternalServiceEntity;
+import com.example.gaebviewer.infrastructure.editor.persistence.GaebDocumentOzLevelEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorPositionEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorTextComplementEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.SettingOptionKey;
@@ -26,12 +33,14 @@ import com.vaadin.flow.component.button.ButtonVariant;
 import com.vaadin.flow.component.checkbox.Checkbox;
 import com.vaadin.flow.component.datepicker.DatePicker;
 import com.vaadin.flow.component.dialog.Dialog;
+import com.vaadin.flow.component.grid.Grid;
 import com.vaadin.flow.component.formlayout.FormLayout;
 import com.vaadin.flow.component.html.Anchor;
 import com.vaadin.flow.component.html.H3;
 import com.vaadin.flow.component.html.H4;
 import com.vaadin.flow.component.html.H2;
 import com.vaadin.flow.component.html.Span;
+import com.vaadin.flow.component.html.Div;
 import com.vaadin.flow.component.notification.Notification;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
@@ -51,11 +60,17 @@ import com.vaadin.flow.theme.lumo.LumoUtility;
 
 import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Currency;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -72,31 +87,46 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
     private final GaebPdfExportService gaebPdfExportService;
 
     private final TreeGrid<GaebEditorPositionEntity> positionGrid = new TreeGrid<>();
+    private final java.util.Set<String> expandedPositionNumbers = new java.util.HashSet<>();
+    private UUID expandedDocumentId;
     private final TextField ordnungszahlField = new TextField("Ordnungszahl");
     private final TextField quantityField = new TextField("Menge");
     private final TextField unitField = new TextField("Einheit");
     private final TextField unitPriceField = new TextField("Einheitspreis");
+    private final TextField calculatedPriceField = new TextField("Kalkulationspreis");
+    private final TextField positionTotalPriceField = new TextField("Gesamtpreis");
+    private final Span positionTotalPriceCurrency = new Span("€");
+    private final TextField lvTotalPriceField = new TextField("Gesamtpreis LV");
+    private final Span calculatedPriceCurrency = new Span("€");
+    private final Span lvTotalPriceCurrency = new Span("€");
     private final TextArea shortTextField = new TextArea("Kurztext");
     private final TextArea longTextField = new TextArea("Langtext");
+    private final Select<GaebAllowedUnitEntity> internalUnitSelect = new Select<>();
+    private final Div internalUnitContainer = new Div();
+    private final Select<GaebInternalServiceEntity> internalServiceSelect = new Select<>();
+    private final Div internalServiceContainer = new Div();
+    private final HorizontalLayout numbersRow = new HorizontalLayout();
+    private final HorizontalLayout internalMappingsRow = new HorizontalLayout();
     private final TextArea textAdditionField = new TextArea("Textergänzung");
     private final Button saveButton = new Button("Änderungen speichern");
     private final Button addButton = new Button("Position hinzufügen");
+    private final Button addStageButton = new Button("Stufe anlegen");
     private final Button deleteButton = new Button("Position löschen");
     private final Button copyButton = new Button("Position kopieren");
-    private final Button insertPositionButton = new Button("Leere Position einfügen");
     private final Button moveUpButton = new Button("↑ Nach oben");
     private final Button moveDownButton = new Button("↓ Nach unten");
     private final Anchor originalDownloadAnchor = new Anchor();
     private final Button originalDownloadButton = new Button("Original-Datei herunterladen");
-    private final Anchor workingDownloadAnchor = new Anchor();
-    private final Button workingDownloadButton = new Button("Arbeitsstand herunterladen");
     private final Select<GaebExportFormat> formatSelect = new Select<>();
     private final Button exportButton = new Button("Speichern");
     private final Anchor exportAnchor = new Anchor();
-    private final Span documentInfo = new Span();
-    private final Span stateInfo = new Span();
     private final Checkbox editableCheckbox = new Checkbox("LV änderbar", true);
     private final Button newLvButton = new Button("Neues LV erstellen");
+    private final Button editMetadataButton = new Button("LV-Informationen bearbeiten");
+    private final Span positionCountInfo = new Span();
+    private String currentCurrencySymbol = "€";
+    private String currentSavedInternalUnit;
+    private String currentSavedInternalServiceNumber;
 
     private UUID currentDocumentId;
     private GaebEditorPositionEntity currentPosition;
@@ -146,10 +176,6 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         originalDownloadAnchor.add(originalDownloadButton);
         originalDownloadButton.setEnabled(false);
         originalDownloadButton.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
-        workingDownloadAnchor.getElement().setAttribute("download", true);
-        workingDownloadAnchor.add(workingDownloadButton);
-        workingDownloadButton.setEnabled(false);
-        workingDownloadButton.addThemeVariants(ButtonVariant.LUMO_CONTRAST);
         formatSelect.setLabel("Zielformat");
         formatSelect.setItems(GaebExportFormat.values());
         formatSelect.setItemLabelGenerator(GaebExportFormat::getLabel);
@@ -160,11 +186,13 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         exportButton.setEnabled(false);
         exportButton.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
         newLvButton.addClickListener(e -> openNewLvDialog());
+        editMetadataButton.addClickListener(e -> openEditMetadataDialog());
+        editMetadataButton.setEnabled(false);
         editableCheckbox.addValueChangeListener(e -> onEditableModeToggle(e.getValue()));
 
         HorizontalLayout toolbar = new HorizontalLayout(
-                upload, editableCheckbox, newLvButton, stateInfo, documentInfo, originalDownloadAnchor,
-                workingDownloadAnchor, formatSelect, exportAnchor);
+                upload, positionCountInfo, editableCheckbox, newLvButton, editMetadataButton, originalDownloadAnchor,
+                formatSelect, exportAnchor);
         toolbar.setWidthFull();
         toolbar.setAlignItems(Alignment.CENTER);
         toolbar.setFlexGrow(1, upload);
@@ -174,15 +202,63 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         configureDetailPanel();
 
         HorizontalLayout actionRow = new HorizontalLayout(
-                saveButton, addButton, insertPositionButton, copyButton, moveUpButton, moveDownButton, deleteButton);
+                saveButton, addButton, addStageButton, copyButton, moveUpButton, moveDownButton, deleteButton);
         saveButton.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
         addButton.addThemeVariants(ButtonVariant.LUMO_SUCCESS);
+        addStageButton.addThemeVariants(ButtonVariant.LUMO_SUCCESS);
         deleteButton.addThemeVariants(ButtonVariant.LUMO_ERROR);
 
-        HorizontalLayout numbersRow = new HorizontalLayout(ordnungszahlField, quantityField, unitField, unitPriceField);
+        configurePriceDisplay(calculatedPriceField);
+        configurePriceDisplay(positionTotalPriceField);
+        configurePriceDisplay(lvTotalPriceField);
+        numbersRow.add(ordnungszahlField, quantityField, unitField, unitPriceField, calculatedPriceField, positionTotalPriceField, lvTotalPriceField);
         numbersRow.setWidthFull();
 
-        VerticalLayout detailLayout = new VerticalLayout(numbersRow, shortTextField, longTextField, textAdditionField, actionRow);
+        internalUnitSelect.setLabel("Zugeordnete Einheit");
+        internalUnitSelect.setPlaceholder("Zugelassene Einheit auswählen");
+        internalUnitSelect.setEmptySelectionAllowed(true);
+        internalUnitSelect.setItemLabelGenerator(unit -> unit == null
+                ? ""
+                : unit.getUnit() + " (Dimension " + unit.getDimension() + ")");
+        internalUnitSelect.setWidthFull();
+        internalUnitContainer.setWidth("40%");
+        internalUnitContainer.setVisible(false);
+        internalUnitContainer.add(internalUnitSelect);
+        internalUnitSelect.addValueChangeListener(event -> updateInternalUnitPendingStyle());
+        quantityField.addValueChangeListener(event -> updateCalculatedPositionPrice());
+        unitPriceField.addValueChangeListener(event -> updateCalculatedPositionPrice());
+        internalServiceSelect.setLabel("Zugeordnete Leistung");
+        internalServiceSelect.setPlaceholder("Interne Leistung auswählen");
+        internalServiceSelect.setEmptySelectionAllowed(true);
+        internalServiceSelect.setItemLabelGenerator(service -> service == null
+                ? ""
+                : service.getServiceNumber() + " - " + service.getShortText());
+        internalServiceSelect.setWidthFull();
+        internalServiceContainer.setWidth("60%");
+        internalServiceContainer.setVisible(false);
+        internalServiceContainer.add(internalServiceSelect);
+        internalServiceSelect.addValueChangeListener(event -> updateInternalServicePendingStyle());
+        internalUnitSelect.addValueChangeListener(event -> {
+            GaebAllowedUnitEntity selected = event.getValue();
+            if (selected != null && unitField.getValue().isBlank()) {
+                unitField.setValue(selected.getUnit());
+            }
+        });
+        internalServiceSelect.addValueChangeListener(event -> {
+            GaebInternalServiceEntity selected = event.getValue();
+            if (selected != null && shortTextField.getValue().isBlank() && longTextField.getValue().isBlank()) {
+                shortTextField.setValue(selected.getShortText());
+                longTextField.setValue(selected.getLongText());
+            }
+        });
+        internalMappingsRow.add(internalUnitContainer, internalServiceContainer);
+        internalMappingsRow.setWidthFull();
+        internalMappingsRow.setAlignItems(Alignment.END);
+        internalMappingsRow.setFlexGrow(2, internalUnitContainer);
+        internalMappingsRow.setFlexGrow(3, internalServiceContainer);
+
+        VerticalLayout detailLayout = new VerticalLayout(
+                numbersRow, shortTextField, longTextField, internalMappingsRow, textAdditionField, actionRow);
         detailLayout.setPadding(false);
         detailLayout.setSpacing(true);
         detailLayout.setSizeFull();
@@ -212,8 +288,11 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         positionGrid.addColumn(p -> nullToEmpty(p.getShortText())).setHeader("Kurztext");
         positionGrid.addColumn(p -> formatNumber(p.getQuantity())).setHeader("Menge").setWidth("110px").setFlexGrow(0);
         positionGrid.addColumn(p -> nullToEmpty(p.getUnit())).setHeader("Einheit").setWidth("90px").setFlexGrow(0);
-        positionGrid.addColumn(p -> formatNumber(p.getUnitPrice())).setHeader("Einheitspreis").setWidth("130px").setFlexGrow(0);
+        positionGrid.addColumn(p -> p.getUnitPrice() == null ? "" : formatPrice(p.getUnitPrice()))
+                .setHeader("Einheitspreis").setWidth("130px").setFlexGrow(0);
         positionGrid.setSizeFull();
+        positionGrid.addExpandListener(e -> e.getItems().forEach(p -> expandedPositionNumbers.add(p.getPositionNumber())));
+        positionGrid.addCollapseListener(e -> e.getItems().forEach(p -> expandedPositionNumbers.remove(p.getPositionNumber())));
         positionGrid.addSelectionListener(event -> showPositionDetails(event.getFirstSelectedItem().orElse(null)));
     }
 
@@ -227,8 +306,8 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         saveButton.addClickListener(e -> saveCurrentPosition());
         deleteButton.addClickListener(e -> deleteCurrentPosition());
         copyButton.addClickListener(e -> openCopyDialog());
-        addButton.addClickListener(e -> openAddDialog());
-        insertPositionButton.addClickListener(e -> openInsertEmptyDialog());
+        addButton.addClickListener(e -> openAddPositionDialog());
+        addStageButton.addClickListener(e -> openAddStageDialog());
         moveUpButton.addClickListener(e -> moveCurrentPosition(-1));
         moveDownButton.addClickListener(e -> moveCurrentPosition(1));
     }
@@ -246,8 +325,6 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
             reloadPositions();
             originalDownloadButton.setEnabled(true);
             updateOriginalDownloadResource();
-            workingDownloadButton.setEnabled(true);
-            updateWorkingDownloadResource();
             setExportFormat(document);
 
             Notification.show("Projekt " + document.getProjectNumber() + " importiert.");
@@ -268,20 +345,19 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         TextField prjIdField = new TextField("PrjID");
         prjIdField.setReadOnly(true);
         prjIdField.setValue(projectNumberService.previewNextProjectNumber());
-        TextField namePrjField = new TextField("NamePrj");
-        TextArea lblPrjField = new TextArea("LblPrj");
+        TextField namePrjField = new TextField("Projektname");
+        TextArea lblPrjField = new TextArea("Projektbezeichnung");
         lblPrjField.setHeight("90px");
         TextField boqIdField = new TextField("BoQID");
         boqIdField.setValue("1");
 
         Select<String> nameSelect = selectWithOptions("Name", loadOptionValues(SettingOptionKey.NAME));
         Select<String> lblBoqSelect = selectWithOptions("LblBoQ", loadOptionValues(SettingOptionKey.LBL_BOQ));
-        Select<String> curSelect = selectWithOptions("Cur", loadOptionValues(SettingOptionKey.CUR));
+        Select<String> curSelect = selectWithOptions("Währung", loadOptionValues(SettingOptionKey.CUR));
         Select<String> curLblSelect = selectWithOptions("CurLbl", loadOptionValues(SettingOptionKey.CUR_LBL));
         Select<String> cpvCodeSelect = selectWithOptions("CPVCode", loadOptionValues(SettingOptionKey.CPV_CODE));
-        Select<String> catSelect = selectWithOptions("Cat", loadOptionValues(SettingOptionKey.CAT));
-
-        Select<NamedMasterData> ownerSelect = createMasterDataSelect("OWN", masterDataService.loadOwners());
+        
+        Select<NamedMasterData> ownerSelect = createMasterDataSelect("Kunde", masterDataService.loadOwners());
         TextField newOwnerField = new TextField("Neuer Auftraggeber");
         Button createOwnerButton = new Button("OWN neu anlegen", e -> {
             NamedMasterData created = masterDataService.createOwner(newOwnerField.getValue());
@@ -290,7 +366,7 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
             newOwnerField.clear();
         });
 
-        Select<NamedMasterData> siteSelect = createMasterDataSelect("CnstSite", masterDataService.loadConstructionSites());
+        Select<NamedMasterData> siteSelect = createMasterDataSelect("Baustelle", masterDataService.loadConstructionSites());
         TextField newSiteField = new TextField("Neuer Baustellenort");
         Button createSiteButton = new Button("CnstSite neu anlegen", e -> {
             NamedMasterData created = masterDataService.createConstructionSite(newSiteField.getValue());
@@ -298,30 +374,15 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
             siteSelect.setValue(created);
             newSiteField.clear();
         });
+        DatePicker bidDateField = new DatePicker("Angebotsdatum");
+        DatePicker openDateField = new DatePicker("Eröffnungstermin");
+        TimePicker openTimeField = new TimePicker("Eröffnungszeit");
+        DatePicker cnstStartField = new DatePicker("Ausführungsbeginn");
+        DatePicker cnstEndField = new DatePicker("Ausführungsende");
+        DatePicker evalEndField = new DatePicker("Bindefrist");
 
-        Select<NamedMasterData> requesterSelect = createMasterDataSelect("Requester", masterDataService.loadRequesters());
-        TextField newRequesterField = new TextField("Neuer Requester");
-        Button createRequesterButton = new Button("Requester neu anlegen", e -> {
-            NamedMasterData created = masterDataService.createRequester(newRequesterField.getValue());
-            requesterSelect.setItems(masterDataService.loadRequesters());
-            requesterSelect.setValue(created);
-            newRequesterField.clear();
-        });
-
-        DatePicker bidDateField = new DatePicker("BidDate");
-        DatePicker openDateField = new DatePicker("OpenDate");
-        TimePicker openTimeField = new TimePicker("OpenTime");
-        DatePicker cnstStartField = new DatePicker("CnstStart");
-        DatePicker cnstEndField = new DatePicker("CnstEnd");
-        DatePicker evalEndField = new DatePicker("EvalEnd");
-
-        TextField submLocField = new TextField("SubmLoc");
-        TextField warrDurField = new TextField("WarrDur");
-        TextField warrUnitField = new TextField("WarrUnit");
-        TextField contrNoField = new TextField("ContrNo");
-        DatePicker contrDateField = new DatePicker("ContrDate");
-
-        IntegerField hierarchyLevelCountField = new IntegerField("Anzahl Hierarchiestufen");
+        TextField submLocField = new TextField("Angebotsabgabe");
+        IntegerField hierarchyLevelCountField = new IntegerField("Anzahl Stufen");
         hierarchyLevelCountField.setMin(1);
         hierarchyLevelCountField.setValue(1);
 
@@ -337,7 +398,6 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
                 prjIdField, namePrjField, lblPrjField, boqIdField, nameSelect, lblBoqSelect,
                 ownerSelect, newOwnerField, createOwnerButton,
                 siteSelect, newSiteField, createSiteButton,
-                requesterSelect, newRequesterField, createRequesterButton,
                 curSelect, curLblSelect, cpvCodeSelect
         );
         general.setResponsiveSteps(new FormLayout.ResponsiveStep("0", 2));
@@ -345,13 +405,13 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         FormLayout dates = new FormLayout(bidDateField, openDateField, openTimeField, cnstStartField, cnstEndField, evalEndField);
         dates.setResponsiveSteps(new FormLayout.ResponsiveStep("0", 3));
 
-        FormLayout contract = new FormLayout(submLocField, warrDurField, warrUnitField, contrNoField, contrDateField, catSelect);
+        FormLayout contract = new FormLayout(submLocField);
         contract.setResponsiveSteps(new FormLayout.ResponsiveStep("0", 3));
 
         VerticalLayout content = new VerticalLayout(
                 new H3("Allgemeine Informationen"), general,
                 new H3("Termine"), dates,
-                new H3("Vergabe / Vertrag"), contract,
+                new H3("Angebot"), contract,
                 new H3("OZ-Struktur"), hierarchyLevelCountField, ozLevelsLayout
         );
         content.setSizeFull();
@@ -390,12 +450,7 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
                         cnstEndField.getValue(),
                         evalEndField.getValue(),
                         submLocField.getValue(),
-                        warrDurField.getValue(),
-                        warrUnitField.getValue(),
-                        contrNoField.getValue(),
-                        contrDateField.getValue(),
-                        selectedId(requesterSelect),
-                        catSelect.getValue(),
+                        null, null, null, null, null, null,
                         ozLevels
                 );
 
@@ -409,8 +464,6 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
                 reloadPositions();
                 originalDownloadButton.setEnabled(true);
                 updateOriginalDownloadResource();
-                workingDownloadButton.setEnabled(true);
-                updateWorkingDownloadResource();
                 setExportFormat(document);
                 Notification.show("Neues LV als Projekt " + document.getProjectNumber() + " erstellt.");
                 setUiState("editable");
@@ -424,6 +477,166 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         Button cancel = new Button("Abbrechen", e -> dialog.close());
         dialog.add(content);
         dialog.getFooter().add(new HorizontalLayout(create, cancel));
+        dialog.open();
+    }
+
+    private List<GaebInfoTagReader.InfoEntry> loadInfoEntries(UUID documentId) {
+        try {
+            byte[] original = editorApplicationService.exportOriginalBytes(documentId);
+            return original == null || original.length == 0 ? List.of() : GaebInfoTagReader.read(original);
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    private void openEditMetadataDialog() {
+        if (currentDocumentId == null) {
+            return;
+        }
+        GaebDocumentEntity document = editorApplicationService.loadDocument(currentDocumentId).orElseThrow();
+        Dialog dialog = new Dialog();
+        dialog.setHeaderTitle("LV-Informationen bearbeiten");
+        dialog.setWidth("1100px");
+        dialog.setHeight("85vh");
+
+        TextField prjIdField = new TextField("PrjID");
+        prjIdField.setReadOnly(true);
+        prjIdField.setValue(nullToEmpty(document.getPrjId()));
+        TextField namePrjField = new TextField("NamePrj");
+        namePrjField.setValue(nullToEmpty(document.getNamePrj()));
+        TextArea lblPrjField = new TextArea("LblPrj");
+        lblPrjField.setHeight("90px");
+        lblPrjField.setValue(nullToEmpty(document.getLblPrj()));
+        TextField boqIdField = new TextField("BoQID");
+        boqIdField.setValue(nullToEmpty(document.getBoqId()));
+
+        Select<String> nameSelect = selectWithExistingOption(
+                "Name", loadOptionValues(SettingOptionKey.NAME), document.getNameValue());
+        Select<String> lblBoqSelect = selectWithExistingOption(
+                "LblBoQ", loadOptionValues(SettingOptionKey.LBL_BOQ), document.getLblBoq());
+        Select<String> curSelect = selectWithExistingOption(
+                "Cur", loadOptionValues(SettingOptionKey.CUR), document.getCur());
+        Select<String> curLblSelect = selectWithExistingOption(
+                "CurLbl", loadOptionValues(SettingOptionKey.CUR_LBL), document.getCurLbl());
+        Select<String> cpvCodeSelect = selectWithExistingOption(
+                "CPVCode", loadOptionValues(SettingOptionKey.CPV_CODE), document.getCpvCode());
+        Select<String> catSelect = selectWithExistingOption(
+                "Cat", loadOptionValues(SettingOptionKey.CAT), document.getCat());
+
+        Select<NamedMasterData> ownerSelect = createMasterDataSelect("OWN", masterDataService.loadOwners());
+        ownerSelect.setValue(findMasterData(masterDataService.loadOwners(), document.getOwnerId()));
+        Select<NamedMasterData> siteSelect = createMasterDataSelect("CnstSite", masterDataService.loadConstructionSites());
+        siteSelect.setValue(findMasterData(masterDataService.loadConstructionSites(), document.getCnstSiteId()));
+        Select<NamedMasterData> requesterSelect = createMasterDataSelect("Requester", masterDataService.loadRequesters());
+        requesterSelect.setValue(findMasterData(masterDataService.loadRequesters(), document.getRequesterId()));
+
+        DatePicker bidDateField = new DatePicker("BidDate");
+        bidDateField.setValue(document.getBidDate());
+        DatePicker openDateField = new DatePicker("OpenDate");
+        openDateField.setValue(document.getOpenDate());
+        TimePicker openTimeField = new TimePicker("OpenTime");
+        openTimeField.setValue(document.getOpenTime());
+        DatePicker cnstStartField = new DatePicker("CnstStart");
+        cnstStartField.setValue(document.getCnstStart());
+        DatePicker cnstEndField = new DatePicker("CnstEnd");
+        cnstEndField.setValue(document.getCnstEnd());
+        DatePicker evalEndField = new DatePicker("EvalEnd");
+        evalEndField.setValue(document.getEvalEnd());
+
+        TextField submLocField = new TextField("SubmLoc");
+        submLocField.setValue(nullToEmpty(document.getSubmLoc()));
+        TextField warrDurField = new TextField("WarrDur");
+        warrDurField.setValue(nullToEmpty(document.getWarrDur()));
+        TextField warrUnitField = new TextField("WarrUnit");
+        warrUnitField.setValue(nullToEmpty(document.getWarrUnit()));
+        TextField contrNoField = new TextField("ContrNo");
+        contrNoField.setValue(nullToEmpty(document.getContrNo()));
+        DatePicker contrDateField = new DatePicker("ContrDate");
+        contrDateField.setValue(document.getContrDate());
+
+        List<GaebDocumentOzLevelEntity> savedLevels =
+                editorApplicationService.loadOzLevels(currentDocumentId);
+        IntegerField hierarchyLevelCountField = new IntegerField("Anzahl Stufen");
+        hierarchyLevelCountField.setMin(1);
+        hierarchyLevelCountField.setValue(Math.max(1, document.getHierarchyLevelCount()));
+        VerticalLayout ozLevelsLayout = new VerticalLayout();
+        ozLevelsLayout.setPadding(false);
+        ozLevelsLayout.setSpacing(false);
+        List<OzLevelRow> ozRows = new ArrayList<>();
+        rebuildOzRows(ozRows, ozLevelsLayout, hierarchyLevelCountField.getValue());
+        for (int i = 0; i < Math.min(savedLevels.size(), ozRows.size()); i++) {
+            GaebDocumentOzLevelEntity saved = savedLevels.get(i);
+            OzLevelRow row = ozRows.get(i);
+            row.labelField().setValue(nullToEmpty(saved.getLevelLabel()));
+            row.digitsField().setValue(saved.getDigits());
+            row.stepField().setValue(saved.getStep());
+            row.fillField().setValue(nullToEmpty(saved.getFillCharacter()));
+        }
+        hierarchyLevelCountField.addValueChangeListener(e -> rebuildOzRows(
+                ozRows, ozLevelsLayout, e.getValue() == null ? 1 : e.getValue()));
+
+        FormLayout general = new FormLayout(
+                prjIdField, namePrjField, lblPrjField, boqIdField, nameSelect, lblBoqSelect,
+                ownerSelect, siteSelect, requesterSelect, curSelect, curLblSelect, cpvCodeSelect
+        );
+        general.setResponsiveSteps(new FormLayout.ResponsiveStep("0", 2));
+        FormLayout dates = new FormLayout(
+                bidDateField, openDateField, openTimeField, cnstStartField, cnstEndField, evalEndField);
+        dates.setResponsiveSteps(new FormLayout.ResponsiveStep("0", 3));
+        FormLayout contract = new FormLayout(
+                submLocField, warrDurField, warrUnitField, contrNoField, contrDateField, catSelect);
+        contract.setResponsiveSteps(new FormLayout.ResponsiveStep("0", 3));
+        VerticalLayout content = new VerticalLayout(
+                new H3("Allgemeine Informationen"), general,
+                new H3("Termine"), dates,
+                new H3("Vergabe / Vertrag"), contract,
+                new H3("OZ-Struktur"), hierarchyLevelCountField, ozLevelsLayout
+        );
+        List<GaebInfoTagReader.InfoEntry> infoEntries = loadInfoEntries(currentDocumentId);
+        if (!infoEntries.isEmpty()) {
+            Grid<GaebInfoTagReader.InfoEntry> infoGrid = new Grid<>();
+            infoGrid.addColumn(GaebInfoTagReader.InfoEntry::section).setHeader("Bereich").setAutoWidth(true);
+            infoGrid.addColumn(GaebInfoTagReader.InfoEntry::label).setHeader("Feld").setAutoWidth(true).setFlexGrow(1);
+            infoGrid.addColumn(GaebInfoTagReader.InfoEntry::value).setHeader("Wert").setFlexGrow(2);
+            infoGrid.setItems(infoEntries);
+            infoGrid.setAllRowsVisible(true);
+            content.add(new H3("Weitere Informationen aus der LV-Datei"), infoGrid);
+        }
+        content.setSizeFull();
+        content.getStyle().set("overflow", "auto");
+
+        Button save =  new Button("Änderungen speichern", e -> {
+            try {
+                List<NewLvOzLevelCommand> ozLevels = new ArrayList<>();
+                for (int i = 0; i < ozRows.size(); i++) {
+                    OzLevelRow row = ozRows.get(i);
+                    ozLevels.add(new NewLvOzLevelCommand(
+                            i + 1,
+                            row.labelField().getValue(),
+                            intValueOrDefault(row.digitsField().getValue(), 4),
+                            intValueOrDefault(row.stepField().getValue(), 1),
+                            row.fillField().getValue()));
+                }
+                NewLvCreationCommand command = new NewLvCreationCommand(
+                        namePrjField.getValue(), lblPrjField.getValue(), boqIdField.getValue(),
+                        nameSelect.getValue(), lblBoqSelect.getValue(), selectedId(ownerSelect),
+                        selectedId(siteSelect), curSelect.getValue(), curLblSelect.getValue(),
+                        cpvCodeSelect.getValue(), bidDateField.getValue(), openDateField.getValue(),
+                        openTimeField.getValue(), cnstStartField.getValue(), cnstEndField.getValue(),
+                        evalEndField.getValue(), submLocField.getValue(), warrDurField.getValue(),
+                        warrUnitField.getValue(), contrNoField.getValue(), contrDateField.getValue(),
+                        selectedId(requesterSelect), catSelect.getValue(), ozLevels);
+                editorApplicationService.updateDocumentMetadata(currentDocumentId, command);
+                reloadPositions();
+                Notification.show("LV-Informationen gespeichert.");
+                dialog.close();
+            } catch (Exception ex) {
+                Notification.show("Fehler beim Speichern: " + ex.getMessage());
+            }
+        });
+        save.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        dialog.add(content);
+        dialog.getFooter().add(new HorizontalLayout(save, new Button("Abbrechen", e -> dialog.close())));
         dialog.open();
     }
 
@@ -459,12 +672,104 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         return select;
     }
 
+    private Select<String> selectWithExistingOption(String label, List<String> values, String currentValue) {
+        List<String> options = new ArrayList<>(values);
+        if (currentValue != null && !currentValue.isBlank() && !options.contains(currentValue)) {
+            options.add(currentValue);
+        }
+        Select<String> select = new Select<>();
+        select.setLabel(label);
+        select.setItems(options);
+        if (currentValue != null && !currentValue.isBlank()) {
+            select.setValue(currentValue);
+        }
+        return select;
+    }
+
     private Select<NamedMasterData> createMasterDataSelect(String label, List<NamedMasterData> values) {
         Select<NamedMasterData> select = new Select<>();
         select.setLabel(label);
         select.setItems(values);
         select.setItemLabelGenerator(NamedMasterData::name);
         return select;
+    }
+
+    private NamedMasterData findMasterData(List<NamedMasterData> values, UUID id) {
+        if (id == null) {
+            return null;
+        }
+        return values.stream().filter(value -> value.id().equals(id)).findFirst().orElse(null);
+    }
+
+    private void configurePriceDisplay(TextField field) {
+        field.setReadOnly(true);
+        field.setWidthFull();
+        field.setSuffixComponent(field == calculatedPriceField ? calculatedPriceCurrency
+                : field == positionTotalPriceField ? positionTotalPriceCurrency : lvTotalPriceCurrency);
+    }
+
+    private String formatPrice(BigDecimal value) {
+        DecimalFormat format = new DecimalFormat("0.00", DecimalFormatSymbols.getInstance(Locale.GERMANY));
+        format.setRoundingMode(RoundingMode.HALF_UP);
+        return format.format(value);
+    }
+
+    private Optional<BigDecimal> parseUnitPrice(String value) {
+        return PriceNumberParser.parse(value)
+                .map(price -> price.setScale(2, RoundingMode.HALF_UP));
+    }
+
+    private String resolveCurrencySymbol(String currencyCode) {
+        if (currencyCode == null || currencyCode.isBlank()) {
+            return "€";
+        }
+        try {
+            return Currency.getInstance(currencyCode.trim().toUpperCase(Locale.ROOT))
+                    .getSymbol(Locale.GERMANY);
+        } catch (IllegalArgumentException ignored) {
+            return currencyCode;
+        }
+    }
+
+    private GaebAllowedUnitEntity findAllowedUnit(List<GaebAllowedUnitEntity> units, String unit) {
+        if (unit == null || unit.isBlank()) {
+            return null;
+        }
+        String normalized = GaebEditorSettingsService.normalizeUnitForComparison(unit);
+        return units.stream()
+                .filter(candidate -> GaebEditorSettingsService.normalizeUnitForComparison(candidate.getUnit())
+                        .equals(normalized))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private void updateInternalUnitPendingStyle() {
+        GaebAllowedUnitEntity selected = internalUnitSelect.getValue();
+        boolean assigned = selected != null && currentSavedInternalUnit != null
+                && GaebEditorSettingsService.normalizeUnitForComparison(selected.getUnit())
+                .equals(GaebEditorSettingsService.normalizeUnitForComparison(currentSavedInternalUnit));
+        updateInternalMappingStyle(internalUnitContainer, assigned);
+    }
+
+    private void updateInternalServicePendingStyle() {
+        GaebInternalServiceEntity selected = internalServiceSelect.getValue();
+        boolean assigned = selected != null && currentSavedInternalServiceNumber != null
+                && selected.getServiceNumber().equals(currentSavedInternalServiceNumber);
+        updateInternalMappingStyle(internalServiceContainer, assigned);
+    }
+
+    private void updateInternalMappingStyle(Div container, boolean assigned) {
+        container.getStyle().set("background-color", assigned
+                ? "var(--lumo-success-color-10pct)"
+                : "var(--lumo-error-color-10pct)");
+        container.getStyle().set("border-radius", "var(--lumo-border-radius-m)");
+        container.getStyle().set("padding", "var(--lumo-space-xs)");
+    }
+
+    private void updatePriceCurrencySuffixes() {
+        calculatedPriceCurrency.setText(currentCurrencySymbol);
+        positionTotalPriceCurrency.setText(currentCurrencySymbol);
+        lvTotalPriceCurrency.setText(currentCurrencySymbol);
     }
 
     private UUID selectedId(Select<NamedMasterData> select) {
@@ -487,17 +792,28 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
             return;
         }
         Optional<GaebDocumentEntity> document = editorApplicationService.loadDocument(currentDocumentId);
-        document.ifPresent(value -> currentDocumentEditable = value.isEditable());
+        document.ifPresent(value -> {
+            currentDocumentEditable = value.isEditable();
+            currentCurrencySymbol = resolveCurrencySymbol(value.getCur());
+        });
+        updatePriceCurrencySuffixes();
 
         List<GaebEditorPositionEntity> positions = editorApplicationService.loadPositions(currentDocumentId);
+        if (!currentDocumentId.equals(expandedDocumentId)) {
+            expandedPositionNumbers.clear();
+            expandedDocumentId = currentDocumentId;
+        }
         showAsHierarchy(positions);
-        String mode = currentDocumentEditable ? "änderbar" : "nicht änderbar";
         setUiState(currentDocumentEditable ? "editable" : "readOnly");
-        String projectNumber = document.map(GaebDocumentEntity::getProjectNumber).orElse("-");
-        documentInfo.setText(projectNumber + " – " + currentFileName + " – " + mode + " – " + positions.size() + " Positionen");
+        lvTotalPriceField.setValue(formatPrice(positions.stream()
+                .filter(position -> !position.isHierarchyStage())
+                .map(position -> GaebPriceCalculator.totalFor(position.getQuantity(), position.getUnitPrice()))
+                .reduce(BigDecimal.ZERO, BigDecimal::add)));
+        editMetadataButton.setEnabled(true);
         currentPosition = null;
         showPositionDetails(null);
         addButton.setEnabled(currentDocumentEditable && currentDocumentId != null);
+        addStageButton.setEnabled(currentDocumentEditable && currentDocumentId != null);
     }
 
     private void reloadAndReselect(UUID positionId) {
@@ -509,8 +825,12 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         positions.stream()
                 .filter(p -> p.getId().equals(positionId))
                 .findFirst()
-                .ifPresentOrElse(positionGrid::select, () -> showPositionDetails(null));
+                .ifPresentOrElse(p -> {
+                    positionGrid.select(p);
+                    showPositionDetails(p);
+                }, () -> showPositionDetails(null));
         addButton.setEnabled(currentDocumentEditable);
+        addStageButton.setEnabled(currentDocumentEditable);
     }
 
     private void showAsHierarchy(List<GaebEditorPositionEntity> positions) {
@@ -537,18 +857,72 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         }
 
         positionGrid.setItems(roots, p -> childrenByParentNumber.getOrDefault(p.getPositionNumber(), List.of()));
+
+        List<GaebEditorPositionEntity> toExpand = positions.stream()
+                .filter(p -> expandedPositionNumbers.contains(p.getPositionNumber())
+                        && childrenByParentNumber.containsKey(p.getPositionNumber()))
+                .toList();
+        positionGrid.expand(toExpand);
+        positionCountInfo.setText(positions.stream().filter(p -> !p.isHierarchyStage()).count() + " Positionen");
+    }
+
+    private void updateLvTotalPrice() {
+        if (currentDocumentId == null) {
+            lvTotalPriceField.clear();
+            return;
+        }
+        lvTotalPriceField.setValue(formatPrice(editorApplicationService.loadPositions(currentDocumentId).stream()
+                .filter(position -> !position.isHierarchyStage())
+                .map(position -> GaebPriceCalculator.totalFor(position.getQuantity(), position.getUnitPrice()))
+                .reduce(BigDecimal.ZERO, BigDecimal::add)));
+    }
+
+    private void updateCalculatedPositionPrice() {
+        if (currentPosition == null || currentPosition.isHierarchyStage()) {
+            positionTotalPriceField.clear();
+            return;
+        }
+        BigDecimal quantity = PriceNumberParser.parse(quantityField.getValue()).orElse(null);
+        BigDecimal unitPrice = parseUnitPrice(unitPriceField.getValue()).orElse(null);
+        positionTotalPriceField.setValue(formatPrice(GaebPriceCalculator.totalFor(quantity, unitPrice)));
     }
 
     private void showPositionDetails(GaebEditorPositionEntity position) {
         currentPosition = position;
         if (position == null) {
+            ordnungszahlField.setVisible(true);
+            quantityField.setVisible(true);
+            unitField.setVisible(true);
+            unitPriceField.setVisible(true);
+            calculatedPriceField.setVisible(true);
+            positionTotalPriceField.setVisible(true);
+            lvTotalPriceField.setVisible(true);
             ordnungszahlField.clear();
             quantityField.clear();
             unitField.clear();
             unitPriceField.clear();
+            calculatedPriceField.clear();
             shortTextField.clear();
             longTextField.clear();
             textAdditionField.clear();
+            textAdditionField.setVisible(false);
+            internalUnitContainer.setVisible(false);
+            internalUnitSelect.clear();
+            internalUnitSelect.setItems(List.of());
+            currentSavedInternalUnit = null;
+            internalServiceContainer.setVisible(false);
+            internalServiceSelect.clear();
+            internalServiceSelect.setItems(List.of());
+            currentSavedInternalServiceNumber = null;
+            shortTextField.setLabel("Kurztext");
+            shortTextField.setVisible(true);
+            longTextField.setVisible(true);
+            internalMappingsRow.setVisible(true);
+            textAdditionField.setVisible(true);
+            lvTotalPriceField.setLabel("Gesamtpreis LV");
+            updateLvTotalPrice();
+            updateInternalUnitPendingStyle();
+            updateInternalServicePendingStyle();
             setDetailEnabled(false);
             return;
         }
@@ -556,13 +930,79 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         ordnungszahlField.setValue(nullToEmpty(position.getPositionNumber()));
         quantityField.setValue(position.getQuantity() == null ? "" : position.getQuantity().toPlainString());
         unitField.setValue(nullToEmpty(position.getUnit()));
-        unitPriceField.setValue(position.getUnitPrice() == null ? "" : position.getUnitPrice().toPlainString());
+        unitPriceField.setValue(position.getUnitPrice() == null ? "" : formatPrice(position.getUnitPrice()));
+        calculatedPriceField.clear();
+        updateLvTotalPrice();
         shortTextField.setValue(nullToEmpty(position.getShortText()));
         longTextField.setValue(nullToEmpty(position.getLongText()));
 
         List<GaebEditorTextComplementEntity> complements = editorApplicationService.loadTextComplements(position.getId());
         textAdditionField.setValue(complements.isEmpty() ? "" : nullToEmpty(complements.get(0).getBody()));
+        textAdditionField.setVisible(!complements.isEmpty());
+        List<GaebAllowedUnitEntity> allowedUnits = settingsService.loadAllowedUnits();
+        internalUnitContainer.setVisible(true);
+        internalUnitSelect.setItems(allowedUnits);
+        currentSavedInternalUnit = position.getInternalUnit();
+        GaebAllowedUnitEntity mappedUnit = findAllowedUnit(allowedUnits, currentSavedInternalUnit);
+        if (mappedUnit == null) {
+            mappedUnit = findAllowedUnit(allowedUnits, position.getUnit());
+        }
+        internalUnitSelect.setValue(mappedUnit);
+        internalUnitSelect.setEnabled(true);
+        updateInternalUnitPendingStyle();
+        List<GaebInternalServiceEntity> internalServices = settingsService.loadInternalServices();
+        internalServiceContainer.setVisible(true);
+        internalServiceSelect.setItems(internalServices);
+        currentSavedInternalServiceNumber = position.getInternalServiceNumber();
+        GaebInternalServiceEntity mappedService = internalServices.stream()
+                .filter(service -> service.getServiceNumber().equals(currentSavedInternalServiceNumber))
+                .findFirst()
+                .orElse(null);
+        internalServiceSelect.setValue(mappedService);
+        internalServiceSelect.setEnabled(true);
+        updateInternalServicePendingStyle();
+        if (position.isHierarchyStage()) {
+            ordnungszahlField.setVisible(false);
+            quantityField.setVisible(false);
+            unitField.setVisible(false);
+            unitPriceField.setVisible(false);
+            calculatedPriceField.setVisible(false);
+            positionTotalPriceField.setVisible(false);
+            lvTotalPriceField.setVisible(true);
+            lvTotalPriceField.setLabel("Gesamtpreis Stufe");
+            BigDecimal stageTotal = hierarchyStageTotal(position);
+            lvTotalPriceField.setValue(formatPrice(stageTotal));
+            shortTextField.setLabel("Text der Stufe");
+            longTextField.setVisible(false);
+            internalMappingsRow.setVisible(false);
+            textAdditionField.setVisible(false);
+        } else {
+            ordnungszahlField.setVisible(true);
+            quantityField.setVisible(true);
+            unitField.setVisible(true);
+            unitPriceField.setVisible(true);
+            calculatedPriceField.setVisible(true);
+            positionTotalPriceField.setVisible(true);
+            lvTotalPriceField.setVisible(true);
+            lvTotalPriceField.setLabel("Gesamtpreis LV");
+            updateLvTotalPrice();
+            updateCalculatedPositionPrice();
+            longTextField.setVisible(true);
+            internalMappingsRow.setVisible(true);
+            textAdditionField.setVisible(!editorApplicationService.loadTextComplements(position.getId()).isEmpty());
+        }
         setDetailEnabled(true);
+    }
+
+    private BigDecimal hierarchyStageTotal(GaebEditorPositionEntity hierarchyStage) {
+        String prefix = hierarchyStage.getPositionNumber() + ".";
+        return editorApplicationService.loadPositions(currentDocumentId).stream()
+                .filter(position -> position.getBoqIndex() == hierarchyStage.getBoqIndex())
+                .filter(position -> !position.isHierarchyStage())
+                .filter(position -> position.getPositionNumber() != null
+                        && position.getPositionNumber().startsWith(prefix))
+                .map(position -> GaebPriceCalculator.totalFor(position.getQuantity(), position.getUnitPrice()))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     private void setDetailEnabled(boolean enabled) {
@@ -576,12 +1016,14 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         longTextField.setEnabled(editableMode);
 
         unitPriceField.setEnabled(selected);
+        internalUnitSelect.setEnabled(selected);
+        internalServiceSelect.setEnabled(selected);
         textAdditionField.setEnabled(selected);
         saveButton.setEnabled(selected);
         deleteButton.setEnabled(editableMode);
         copyButton.setEnabled(editableMode);
         addButton.setEnabled(currentDocumentEditable && currentDocumentId != null);
-        insertPositionButton.setEnabled(editableMode);
+        addStageButton.setEnabled(currentDocumentEditable && currentDocumentId != null);
         moveUpButton.setEnabled(editableMode);
         moveDownButton.setEnabled(editableMode);
     }
@@ -591,10 +1033,23 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
             return;
         }
         setUiState("saving");
-        Optional<BigDecimal> quantity = PriceNumberParser.parse(quantityField.getValue());
-        Optional<BigDecimal> unitPrice = PriceNumberParser.parse(unitPriceField.getValue());
-
         UUID positionId = currentPosition.getId();
+        if (currentPosition.isHierarchyStage()) {
+            try {
+                editorApplicationService.updateHierarchyStageText(
+                        currentDocumentId, positionId, shortTextField.getValue());
+                Notification.show("Stufe gespeichert.");
+                setUiState("saved");
+                reloadAndReselect(positionId);
+            } catch (Exception ex) {
+                setUiState("validationError");
+                Notification.show("Fehler beim Speichern der Stufe: " + ex.getMessage());
+            }
+            return;
+        }
+        Optional<BigDecimal> quantity = PriceNumberParser.parse(quantityField.getValue());
+        Optional<BigDecimal> unitPrice = parseUnitPrice(unitPriceField.getValue());
+
         try {
             editorApplicationService.updatePosition(
                     currentDocumentId,
@@ -606,7 +1061,13 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
                             shortTextField.getValue(),
                             longTextField.getValue(),
                             unitPrice.orElse(null),
-                            textAdditionField.getValue()
+                            textAdditionField.isVisible() ? textAdditionField.getValue() : null,
+                            internalUnitSelect.getValue() == null ? null : internalUnitSelect.getValue().getUnit(),
+                            true,
+                            internalServiceSelect.getValue() == null
+                                    ? null
+                                    : internalServiceSelect.getValue().getServiceNumber(),
+                            true
                     ));
 
             Notification.show("Position gespeichert.");
@@ -628,14 +1089,15 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         UUID positionId = currentPosition.getId();
         int descendantCount = editorApplicationService.countPositionDescendants(currentDocumentId, positionId);
         Dialog dialog = new Dialog();
-        dialog.setHeaderTitle(descendantCount > 0
-                ? "Titel und untergeordnete Positionen löschen?"
-                : "Position löschen?");
+        dialog.setHeaderTitle(currentPosition.isHierarchyStage()
+                ? "Stufe löschen?"
+                : descendantCount > 0 ? "Titel und untergeordnete Positionen löschen?" : "Position löschen?");
         Span confirmation = descendantCount > 0
-                ? new Span("Dieser Titel enthält " + descendantCount
-                        + " untergeordnete Position(en). Wenn Sie fortfahren, werden der Titel und alle "
-                        + "darunterliegenden Positionen gelöscht.")
-                : new Span("Position " + nullToEmpty(currentPosition.getPositionNumber())
+                ? new Span("Dieser Eintrag enthält " + descendantCount
+                        + " untergeordnete Einträge. Wenn Sie fortfahren, werden der Eintrag und alle "
+                        + "darunterliegenden Stufen und Positionen gelöscht.")
+                : new Span((currentPosition.isHierarchyStage() ? "Stufe " : "Position ")
+                        + nullToEmpty(currentPosition.getPositionNumber())
                         + " wirklich löschen?");
         Button delete = new Button("OK", e -> {
             setUiState("saving");
@@ -643,8 +1105,8 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
                 editorApplicationService.deletePosition(currentDocumentId, positionId);
                 dialog.close();
                 Notification.show(descendantCount > 0
-                        ? "Titel und untergeordnete Positionen gelöscht."
-                        : "Position gelöscht.");
+                        ? "Stufe und untergeordnete Einträge gelöscht."
+                        : currentPosition.isHierarchyStage() ? "Stufe gelöscht." : "Position gelöscht.");
                 setUiState("saved");
                 reloadPositions();
             } catch (Exception ex) {
@@ -658,63 +1120,26 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         dialog.open();
     }
 
-    private void openInsertEmptyDialog() {
-        if (currentPosition == null || !currentDocumentEditable) {
-            return;
-        }
-        UUID positionId = currentPosition.getId();
-        Dialog dialog = new Dialog();
-        dialog.setHeaderTitle("Leere Position einfügen");
-        TextField ozField = new TextField("Ordnungszahl");
-        ozField.setRequiredIndicatorVisible(true);
-        ozField.setValue(nullToEmpty(currentPosition.getPositionNumber()) + ".1");
-        ozField.setWidthFull();
-
-        Button insert = new Button("Einfügen", e -> {
-            String positionNumber = ozField.getValue().trim();
-            if (positionNumber.isEmpty()) {
-                ozField.setInvalid(true);
-                ozField.setErrorMessage("Bitte eine Ordnungszahl eingeben.");
-                return;
-            }
-            setUiState("saving");
-            try {
-                GaebEditorPositionEntity inserted = editorApplicationService.insertEmptyPositionAfter(
-                        currentDocumentId, positionId, positionNumber);
-                dialog.close();
-                Notification.show("Leere Position eingefügt.");
-                setUiState("saved");
-                reloadAndReselect(inserted.getId());
-            } catch (Exception ex) {
-                setUiState("validationError");
-                Notification.show("Fehler beim Einfügen: " + ex.getMessage());
-            }
-        });
-        insert.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
-        Button cancel = new Button("Abbrechen", e -> dialog.close());
-        dialog.add(new VerticalLayout(ozField, new HorizontalLayout(insert, cancel)));
-        dialog.open();
-    }
-
     private void moveCurrentPosition(int direction) {
         if (currentPosition == null) {
             return;
         }
         UUID positionId = currentPosition.getId();
+        String entryName = currentPosition.isHierarchyStage() ? "Stufe" : "Position";
         setUiState("saving");
         try {
             boolean moved = editorApplicationService.movePosition(currentDocumentId, positionId, direction);
             if (moved) {
                 Notification.show(direction < 0
-                        ? "Position nach oben verschoben."
-                        : "Position nach unten verschoben.");
+                        ? entryName + " nach oben verschoben."
+                        : entryName + " nach unten verschoben.");
                 setUiState("saved");
                 reloadAndReselect(positionId);
             } else {
                 setUiState("saved");
                 Notification.show(direction < 0
-                        ? "Position ist bereits die erste in diesem Abschnitt."
-                        : "Position ist bereits die letzte in diesem Abschnitt.");
+                        ? entryName + " ist bereits der erste Eintrag in diesem Abschnitt."
+                        : entryName + " ist bereits der letzte Eintrag in diesem Abschnitt.");
             }
         } catch (Exception ex) {
             setUiState("validationError");
@@ -722,77 +1147,345 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         }
     }
 
-    private void openAddDialog() {
+    private void openAddPositionDialog() {
         if (!currentDocumentEditable || currentDocumentId == null) {
+            return;
+        }
+        List<GaebDocumentOzLevelEntity> ozLevels = editorApplicationService.loadOzLevels(currentDocumentId);
+        if (ozLevels.isEmpty()) {
+            Notification.show("Für dieses LV ist keine OZ-Hierarchie eingerichtet.");
+            return;
+        }
+        int positionHierarchyLevelCount = Math.max(0, ozLevels.size() - 1);
+        if (currentPosition == null && positionHierarchyLevelCount > 0) {
+            Notification.show("Bitte links die Stufe markieren, in der die Position angelegt werden soll.");
             return;
         }
         Dialog dialog = new Dialog();
         dialog.setHeaderTitle("Position hinzufügen");
 
-        TextField ozField = new TextField("OZ");
-        TextField parentOzField = new TextField("Parent-OZ (optional)");
-        parentOzField.setValue(defaultParentOzForNewPosition());
-        IntegerField levelField = new IntegerField("Ebene (optional)");
-        levelField.setMin(1);
-        IntegerField startValueField = new IntegerField("Startwert");
-        startValueField.setMin(1);
-        startValueField.setValue(1);
+        VerticalLayout positionContent = new VerticalLayout();
+        positionContent.setPadding(false);
+        positionContent.setSpacing(true);
+        VerticalLayout positionHierarchyFields = new VerticalLayout();
+        positionHierarchyFields.setPadding(false);
+        positionHierarchyFields.setSpacing(false);
+        List<TextField> positionHierarchyValues = new ArrayList<>();
+        String[] selectedSegments = currentPosition == null
+                ? new String[0]
+                : nullToEmpty(currentPosition.getPositionNumber()).split("\\.");
+        int selectedHierarchyLevels = currentPosition == null
+                ? 0
+                : Math.min(positionHierarchyLevelCount,
+                        currentPosition.isHierarchyStage() ? selectedSegments.length : Math.max(0, selectedSegments.length - 1));
+        if (selectedHierarchyLevels < positionHierarchyLevelCount) {
+            Notification.show("Bitte links eine Stufe der untersten Ebene markieren.");
+            return;
+        }
+        for (int i = 0; i < positionHierarchyLevelCount; i++) {
+            GaebDocumentOzLevelEntity level = ozLevels.get(i);
+            String label = level.getLevelLabel() == null || level.getLevelLabel().isBlank()
+                    ? "Stufe " + (i + 1)
+                    : level.getLevelLabel();
+            TextField valueField = new TextField(label);
+            valueField.setWidthFull();
+            valueField.setValue(selectedSegments[i]);
+            valueField.setReadOnly(true);
+            positionHierarchyValues.add(valueField);
+            positionHierarchyFields.add(valueField);
+        }
+
+        TextField positionNumberField = new TextField("Positionsnummer (Item RNoPart)");
+        positionNumberField.setRequiredIndicatorVisible(true);
+        positionNumberField.setWidthFull();
+        positionContent.add(new H3("Stufen"), positionHierarchyFields, positionNumberField);
+
         TextField qtyField = new TextField("Menge");
         TextField unitFieldDialog = new TextField("Einheit");
         TextArea shortField = new TextArea("Kurztext");
         TextArea longField = new TextArea("Langtext");
         TextField priceField = new TextField("Einheitspreis");
-        Button generateOzButton = new Button("OZ automatisch erzeugen", e -> {
-            try {
-                String nextOz = editorApplicationService.generateNextOz(
-                        currentDocumentId,
-                        parentOzField.getValue(),
-                        levelField.getValue(),
-                        startValueField.getValue()
-                );
-                ozField.setValue(nextOz);
-                setUiState("saved");
-            } catch (Exception ex) {
-                setUiState("validationError");
-                Notification.show("Fehler bei OZ-Generierung: " + ex.getMessage());
-            }
-        });
 
-        Button create = new Button("Hinzufügen", e -> {
-            setUiState("saving");
-            try {
-                GaebEditorPositionEntity created = editorApplicationService.createPosition(
-                        currentDocumentId,
-                        new PositionCreateCommand(
-                                ozField.getValue(),
-                                PriceNumberParser.parse(qtyField.getValue()).orElse(null),
-                                unitFieldDialog.getValue(),
-                                shortField.getValue(),
-                                longField.getValue(),
-                                PriceNumberParser.parse(priceField.getValue()).orElse(null),
-                                null
-                        ));
-                dialog.close();
-                Notification.show("Position angelegt.");
-                setUiState("saved");
-                reloadAndReselect(created.getId());
-            } catch (Exception ex) {
-                setUiState("validationError");
-                Notification.show("Fehler beim Anlegen: " + ex.getMessage());
+        Select<GaebAllowedUnitEntity> dialogUnitSelect = new Select<>();
+        dialogUnitSelect.setLabel("Zugeordnete Einheit");
+        dialogUnitSelect.setPlaceholder("Zugelassene Einheit auswählen");
+        dialogUnitSelect.setEmptySelectionAllowed(true);
+        dialogUnitSelect.setItems(settingsService.loadAllowedUnits());
+        dialogUnitSelect.setItemLabelGenerator(unit -> unit == null
+                ? ""
+                : unit.getUnit() + " (Dimension " + unit.getDimension() + ")");
+        dialogUnitSelect.setWidthFull();
+        dialogUnitSelect.addValueChangeListener(event -> {
+            if (event.getValue() != null && (unitFieldDialog.getValue() == null || unitFieldDialog.getValue().isBlank())) {
+                unitFieldDialog.setValue(event.getValue().getUnit());
             }
         });
+        Select<GaebInternalServiceEntity> dialogServiceSelect = new Select<>();
+        dialogServiceSelect.setLabel("Zugeordnete Leistung");
+        dialogServiceSelect.setPlaceholder("Interne Leistung auswählen");
+        dialogServiceSelect.setEmptySelectionAllowed(true);
+        dialogServiceSelect.setItems(settingsService.loadInternalServices());
+        dialogServiceSelect.setItemLabelGenerator(service -> service == null
+                ? ""
+                : service.getServiceNumber() + " - " + service.getShortText());
+        dialogServiceSelect.setWidthFull();
+        dialogServiceSelect.addValueChangeListener(event -> {
+            GaebInternalServiceEntity selected = event.getValue();
+            if (selected != null && shortField.getValue().isBlank() && longField.getValue().isBlank()) {
+                shortField.setValue(nullToEmpty(selected.getShortText()));
+                longField.setValue(nullToEmpty(selected.getLongText()));
+            }
+        });
+        positionContent.add(qtyField, unitFieldDialog, dialogUnitSelect, dialogServiceSelect,
+                shortField, longField, priceField);
+
+        if (currentPosition != null) {
+            updateNextPositionNumber(positionHierarchyValues, positionNumberField, ozLevels.size());
+        }
+
+        Button create = new Button("Hinzufügen", event -> createPositionFromDialog(dialog, positionHierarchyValues,
+                positionNumberField, qtyField, unitFieldDialog, shortField, longField, priceField,
+                dialogUnitSelect, dialogServiceSelect));
         create.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
         Button cancel = new Button("Abbrechen", e -> dialog.close());
-        dialog.add(new VerticalLayout(
-                ozField,
-                new HorizontalLayout(parentOzField, levelField, startValueField, generateOzButton),
-                qtyField,
-                unitFieldDialog,
-                shortField,
-                longField,
-                priceField,
-                new HorizontalLayout(create, cancel)));
+        Span target = new Span("Wird angelegt in Stufe: " + (positionHierarchyLevelCount == 0
+                ? "(oberste Ebene)"
+                : String.join(".", positionHierarchyValues.stream().map(TextField::getValue).toList())));
+        VerticalLayout content = new VerticalLayout(positionContent, target);
+        content.setPadding(false);
+        content.setSpacing(true);
+        dialog.add(content);
+        dialog.getFooter().add(new HorizontalLayout(create, cancel));
         dialog.open();
+    }
+
+    private void openAddStageDialog() {
+        if (!currentDocumentEditable || currentDocumentId == null) {
+            return;
+        }
+        List<GaebDocumentOzLevelEntity> ozLevels = editorApplicationService.loadOzLevels(currentDocumentId);
+        if (ozLevels.isEmpty()) {
+            Notification.show("Für dieses LV ist keine OZ-Hierarchie eingerichtet.");
+            return;
+        }
+        Dialog dialog = new Dialog();
+        dialog.setHeaderTitle("Stufe anlegen");
+        String[] selectedSegments = currentPosition == null
+                ? new String[0]
+                : nullToEmpty(currentPosition.getPositionNumber()).split("\\.");
+
+        VerticalLayout hierarchyContent = new VerticalLayout();
+        hierarchyContent.setPadding(false);
+        hierarchyContent.setSpacing(false);
+        hierarchyContent.add(new H3("Stufen"));
+        List<TextField> stageNumberFields = new ArrayList<>();
+        List<TextField> stageTextFields = new ArrayList<>();
+        List<GaebEditorPositionEntity> existingPositions = editorApplicationService.loadPositions(currentDocumentId);
+        int existingStageDepth = currentPosition == null
+                ? 0
+                : Math.min(ozLevels.size(),
+                        currentPosition.isHierarchyStage() ? selectedSegments.length : Math.max(0, selectedSegments.length - 1));
+        for (int i = 0; i < ozLevels.size(); i++) {
+            GaebDocumentOzLevelEntity level = ozLevels.get(i);
+            String label = level.getLevelLabel() == null || level.getLevelLabel().isBlank()
+                    ? "Stufe " + (i + 1)
+                    : level.getLevelLabel();
+            TextField numberField = new TextField(label + " - Nummer");
+            TextField textField = new TextField(label + " - Text");
+            numberField.setWidthFull();
+            textField.setWidthFull();
+            if (i < existingStageDepth) {
+                numberField.setValue(selectedSegments[i]);
+            }
+            numberField.addValueChangeListener(event -> updateHierarchyStageTextFields(
+                    stageNumberFields, stageTextFields, existingPositions));
+            stageNumberFields.add(numberField);
+            stageTextFields.add(textField);
+            hierarchyContent.add(new HorizontalLayout(numberField, textField));
+        }
+        updateHierarchyStageTextFields(stageNumberFields, stageTextFields, existingPositions);
+
+        Button create = new Button("Anlegen", event -> createHierarchyStagesFromDialog(
+                dialog, stageNumberFields, stageTextFields, existingPositions));
+        create.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        Button cancel = new Button("Abbrechen", e -> dialog.close());
+        VerticalLayout content = new VerticalLayout(hierarchyContent);
+        content.setPadding(false);
+        content.setSpacing(true);
+        dialog.add(content);
+        dialog.getFooter().add(new HorizontalLayout(create, cancel));
+        dialog.open();
+    }
+
+    private void updateHierarchyStageTextFields(
+            List<TextField> numberFields,
+            List<TextField> textFields,
+            List<GaebEditorPositionEntity> existingPositions) {
+        List<String> segments = new ArrayList<>();
+        for (int i = 0; i < numberFields.size(); i++) {
+            String number = numberFields.get(i).getValue() == null ? "" : numberFields.get(i).getValue().trim();
+            TextField textField = textFields.get(i);
+            if (number.isEmpty() || segments.size() != i) {
+                textField.clear();
+                textField.setEnabled(false);
+                if (!number.isEmpty()) {
+                    numberFields.get(i).setInvalid(true);
+                    numberFields.get(i).setErrorMessage("Vorherige Stufen müssen angegeben werden.");
+                } else {
+                    numberFields.get(i).setInvalid(false);
+                }
+                continue;
+            }
+            numberFields.get(i).setInvalid(false);
+            segments.add(number);
+            String fullNumber = String.join(".", segments);
+            boolean existingStage = existingPositions.stream()
+                    .anyMatch(position -> position.isHierarchyStage()
+                            && fullNumber.equals(position.getPositionNumber()));
+            textField.setEnabled(!existingStage);
+            if (existingStage) {
+                textField.clear();
+            }
+        }
+    }
+
+    private void updateNextPositionNumber(
+            List<TextField> hierarchyValues, TextField positionNumberField, int positionLevel) {
+        if (currentPosition == null) {
+            positionNumberField.clear();
+            return;
+        }
+        List<String> parentSegments = new ArrayList<>();
+        for (TextField field : hierarchyValues) {
+            String value = field.getValue() == null ? "" : field.getValue().trim();
+            if (value.isEmpty()) {
+                positionNumberField.clear();
+                return;
+            }
+            parentSegments.add(value);
+        }
+        String parentNumber = String.join(".", parentSegments);
+        try {
+            String nextNumber = editorApplicationService.generateNextOz(
+                    currentDocumentId, parentNumber, positionLevel, 1, currentPosition.getBoqIndex());
+            positionNumberField.setValue(nextNumber.substring(parentNumber.isBlank() ? 0 : parentNumber.length() + 1));
+        } catch (Exception ex) {
+            positionNumberField.clear();
+            Notification.show("Fehler bei der nächsten Positionsnummer: " + ex.getMessage());
+        }
+    }
+
+    private void createPositionFromDialog(
+            Dialog dialog,
+            List<TextField> hierarchyValues,
+            TextField positionNumberField,
+            TextField qtyField,
+            TextField unitField,
+            TextArea shortField,
+            TextArea longField,
+            TextField priceField,
+            Select<GaebAllowedUnitEntity> unitSelect,
+            Select<GaebInternalServiceEntity> serviceSelect) {
+        String positionNumber = positionNumberField.getValue() == null ? "" : positionNumberField.getValue().trim();
+        if (positionNumber.isEmpty()) {
+            positionNumberField.setInvalid(true);
+            positionNumberField.setErrorMessage("Bitte eine Positionsnummer eingeben.");
+            return;
+        }
+        List<String> segments = new ArrayList<>();
+        for (TextField field : hierarchyValues) {
+            String segment = field.getValue() == null ? "" : field.getValue().trim();
+            if (segment.isEmpty()) {
+                field.setInvalid(true);
+                field.setErrorMessage("Bitte einen Wert für diese Stufe eingeben.");
+                return;
+            }
+            field.setInvalid(false);
+            segments.add(segment);
+        }
+        segments.add(positionNumber);
+        setUiState("saving");
+        try {
+            GaebEditorPositionEntity created = editorApplicationService.createPosition(
+                    currentDocumentId,
+                    currentPosition == null ? null : currentPosition.getId(),
+                    new PositionCreateCommand(
+                            String.join(".", segments),
+                            PriceNumberParser.parse(qtyField.getValue()).orElse(null),
+                            unitField.getValue(),
+                            shortField.getValue(),
+                            longField.getValue(),
+                            parseUnitPrice(priceField.getValue()).orElse(null),
+                            null));
+            dialog.close();
+            if (unitSelect.getValue() != null || serviceSelect.getValue() != null) {
+                editorApplicationService.updatePosition(currentDocumentId, created.getId(),
+                        new PositionUpdateCommand(null, null, null, null, null, null, null,
+                                unitSelect.getValue() == null ? null : unitSelect.getValue().getUnit(),
+                                unitSelect.getValue() != null,
+                                serviceSelect.getValue() == null ? null : serviceSelect.getValue().getServiceNumber(),
+                                serviceSelect.getValue() != null));
+            }
+            Notification.show("Position angelegt.");
+            setUiState("saved");
+            reloadAndReselect(created.getId());
+        } catch (Exception ex) {
+            setUiState("validationError");
+            Notification.show("Fehler beim Anlegen der Position: " + ex.getMessage());
+        }
+    }
+
+    private void createHierarchyStagesFromDialog(
+            Dialog dialog,
+            List<TextField> numberFields,
+            List<TextField> textFields,
+            List<GaebEditorPositionEntity> existingPositions) {
+        List<HierarchyStageCreateCommand> commands = new ArrayList<>();
+        List<String> segments = new ArrayList<>();
+        for (int i = 0; i < numberFields.size(); i++) {
+            String number = numberFields.get(i).getValue() == null ? "" : numberFields.get(i).getValue().trim();
+            if (!number.isEmpty()) {
+                if (segments.size() != i) {
+                    numberFields.get(i).setInvalid(true);
+                    numberFields.get(i).setErrorMessage("Vorherige Stufen müssen angegeben werden.");
+                    return;
+                }
+                segments.add(number);
+                String fullNumber = String.join(".", segments);
+                boolean existingStage = existingPositions.stream()
+                        .anyMatch(position -> position.isHierarchyStage()
+                                && fullNumber.equals(position.getPositionNumber()));
+                if (!existingStage) {
+                    String text = textFields.get(i).getValue() == null ? "" : textFields.get(i).getValue().trim();
+                    if (text.isEmpty()) {
+                        textFields.get(i).setInvalid(true);
+                        textFields.get(i).setErrorMessage("Bitte einen Text für die neue Stufe eingeben.");
+                        return;
+                    }
+                    commands.add(new HierarchyStageCreateCommand(fullNumber, text));
+                }
+            }
+        }
+        if (commands.isEmpty()) {
+            Notification.show("Bitte mindestens eine neue Stufe mit Nummer und Text eingeben.");
+            return;
+        }
+        setUiState("saving");
+        try {
+            List<GaebEditorPositionEntity> created = editorApplicationService.createHierarchyStages(
+                    currentDocumentId,
+                    currentPosition == null ? null : currentPosition.getId(),
+                    commands);
+            dialog.close();
+            Notification.show(created.size() == 1
+                    ? "Stufe angelegt."
+                    : created.size() + " Stufen angelegt.");
+            setUiState("saved");
+            reloadAndReselect(created.get(created.size() - 1).getId());
+        } catch (Exception ex) {
+            setUiState("validationError");
+            Notification.show("Fehler beim Anlegen der Stufe: " + ex.getMessage());
+        }
     }
 
     private void openCopyDialog() {
@@ -801,9 +1494,11 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         }
 
         Dialog dialog = new Dialog();
-        dialog.setHeaderTitle("Position kopieren");
+        String entryName = currentPosition.isHierarchyStage() ? "Stufe" : "Position";
+        dialog.setHeaderTitle(entryName + " kopieren");
 
-        TextField newNumberField = new TextField("Ordnungszahl der Kopie");
+        TextField newNumberField = new TextField(
+                currentPosition.isHierarchyStage() ? "Nummer der Kopie" : "Ordnungszahl der Kopie");
         newNumberField.setValue(nullToEmpty(currentPosition.getPositionNumber()) + "-Kopie");
         newNumberField.setWidthFull();
 
@@ -813,7 +1508,7 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
                 GaebEditorPositionEntity copy = editorApplicationService.copyPosition(
                         currentDocumentId, currentPosition.getId(), newNumberField.getValue());
                 dialog.close();
-                Notification.show("Position kopiert.");
+                Notification.show(entryName + " kopiert.");
                 setUiState("saved");
                 reloadAndReselect(copy.getId());
             } catch (Exception ex) {
@@ -843,18 +1538,6 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         originalDownloadAnchor.setHref(resource);
     }
 
-    private void updateWorkingDownloadResource() {
-        if (currentDocumentId == null) {
-            workingDownloadAnchor.getElement().removeAttribute("href");
-            return;
-        }
-        UUID documentId = currentDocumentId;
-        String workingName = currentFileName == null ? "working.snapshot" : currentFileName + ".working";
-        StreamResource resource = new StreamResource(workingName, () ->
-                new ByteArrayInputStream(editorApplicationService.exportWorkingBytes(documentId)));
-        workingDownloadAnchor.setHref(resource);
-    }
-
     private void setExportFormat(GaebDocumentEntity document) {
         formatSelect.setValue(GaebExportFormat.fromSchemaVersion(
                 GaebSchemaVersion.fromString(document.getGaebVersion())));
@@ -877,18 +1560,17 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
             List<GaebEditorPositionEntity> positions = editorApplicationService.loadPositions(documentId);
             if (format == GaebExportFormat.PDF) {
                 List<GaebPosition> exportPositions = positions.stream()
-                        .map(this::toGaebPosition)
+                        .map(this::toExportGaebPosition)
                         .toList();
                 return new ByteArrayInputStream(
                         gaebPdfExportService.export(exportPositions, document.getProjectName()));
             }
 
-            List<GaebPosition> originalPositions = positions.stream()
-                    .filter(position -> position.getOriginalPositionNumber() != null)
-                    .map(this::toOriginalGaebPosition)
+            List<GaebPosition> exportPositions = positions.stream()
+                    .map(this::toExportGaebPosition)
                     .toList();
-            byte[] updatedXml = gaebExportService.exportWithPrices(
-                    editorApplicationService.exportOriginalBytes(documentId), originalPositions);
+            byte[] updatedXml = gaebExportService.exportCurrentState(
+                    editorApplicationService.exportOriginalBytes(documentId), exportPositions);
             return new ByteArrayInputStream(
                     gaebFormatConverter.convert(updatedXml, format.getGaebVersion()));
         });
@@ -904,12 +1586,13 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         position.setQuantity(entity.getQuantity());
         position.setUnit(entity.getUnit());
         position.setUnitPrice(entity.getUnitPrice());
+        position.setHierarchyStage(entity.isHierarchyStage());
         return position;
     }
 
-    private GaebPosition toOriginalGaebPosition(GaebEditorPositionEntity entity) {
+    private GaebPosition toExportGaebPosition(GaebEditorPositionEntity entity) {
         GaebPosition position = toGaebPosition(entity);
-        position.setNumber(entity.getOriginalPositionNumber());
+        position.setOriginalNumber(entity.getOriginalPositionNumber());
         List<GaebTextComplement> complements = editorApplicationService.loadTextComplements(entity.getId()).stream()
                 .map(stored -> {
                     GaebTextComplement complement = new GaebTextComplement();
@@ -942,18 +1625,6 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
         return value == null ? "" : value;
     }
 
-    private String defaultParentOzForNewPosition() {
-        if (currentPosition == null || currentPosition.getPositionNumber() == null) {
-            return "";
-        }
-        String number = currentPosition.getPositionNumber();
-        int lastDot = number.lastIndexOf('.');
-        if (lastDot <= 0) {
-            return "";
-        }
-        return number.substring(0, lastDot);
-    }
-
     @Override
     public void beforeEnter(BeforeEnterEvent event) {
         List<String> documentIds = event.getLocation().getQueryParameters().getParameters().get("documentId");
@@ -972,14 +1643,12 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
                 suppressEditableChangeEvent = true;
                 editableCheckbox.setValue(document.isEditable());
                 suppressEditableChangeEvent = false;
-                currentFileName = document.getWorkingFilename() != null
-                        ? document.getWorkingFilename()
-                        : document.getOriginalFilename();
+                currentFileName = document.getOriginalFilename() != null
+                        ? document.getOriginalFilename()
+                        : document.getWorkingFilename();
                 reloadPositions();
                 originalDownloadButton.setEnabled(true);
                 updateOriginalDownloadResource();
-                workingDownloadButton.setEnabled(true);
-                updateWorkingDownloadResource();
                 setExportFormat(document);
             });
         } catch (IllegalArgumentException ignored) {
@@ -988,7 +1657,7 @@ public class GaebEditorView extends VerticalLayout implements BeforeEnterObserve
     }
 
     private void setUiState(String state) {
-        stateInfo.setText("Status: " + state);
+        getElement().setAttribute("data-editor-state", state);
     }
 
     private void onEditableModeToggle(boolean editable) {

@@ -134,9 +134,11 @@ public class Da86JaxbImporter implements GaebImporterFactory.VersionedGaebImport
 
             GaebPosition p = new GaebPosition();
             p.setNumber(String.join(".", fullPath));
+            p.setOriginalNumber(p.getNumber());
+            p.setHierarchyStage(cur.getClass().getSimpleName().contains("BoQCtgy"));
 
-            String shortText = extractOutlineText(cur);
-            if (shortText == null || shortText.isBlank()) {
+            String shortText = p.isHierarchyStage() ? null : extractOutlineText(cur);
+            if (!p.isHierarchyStage() && (shortText == null || shortText.isBlank())) {
                 shortText = findAnyOutlineText(cur);
             }
             if (shortText == null || shortText.isBlank()) {
@@ -152,27 +154,29 @@ public class Da86JaxbImporter implements GaebImporterFactory.VersionedGaebImport
                 p.setShortText(shortText.trim());
             }
 
-            String longText = extractLongText(cur);
-            if (longText == null || longText.isBlank()) {
+            String longText = p.isHierarchyStage() ? null : extractLongText(cur);
+            if (!p.isHierarchyStage() && (longText == null || longText.isBlank())) {
                 longText = findAnyDetailText(cur);
             }
             if (longText != null && !longText.isBlank()) {
                 p.setLongText(longText.trim());
-            } else if (p.getShortText() != null) {
+            } else if (!p.isHierarchyStage() && p.getShortText() != null) {
                 p.setLongText(p.getShortText());
             }
 
-            BigDecimal qty = invokeBigDecimalGetter(cur, "getQty");
-            if (qty == null) qty = resolveBigDecimalContent(cur, "Qty");
-            if (qty != null) p.setQuantity(qty);
+            if (!p.isHierarchyStage()) {
+                BigDecimal qty = invokeBigDecimalGetter(cur, "getQty");
+                if (qty == null) qty = resolveBigDecimalContent(cur, "Qty");
+                if (qty != null) p.setQuantity(qty);
 
-            String unit = invokeStringGetter(cur, "getQU");
-            if (unit == null) unit = resolveStringContent(cur, "QU");
-            if (unit != null) p.setUnit(unit);
+                String unit = invokeStringGetter(cur, "getQU");
+                if (unit == null) unit = resolveStringContent(cur, "QU");
+                if (unit != null) p.setUnit(unit);
 
-            BigDecimal up = invokeBigDecimalGetter(cur, "getUP");
-            if (up == null) up = resolveBigDecimalContent(cur, "UP");
-            if (up != null) p.setUnitPrice(up);
+                BigDecimal up = invokeBigDecimalGetter(cur, "getUP");
+                if (up == null) up = resolveBigDecimalContent(cur, "UP");
+                if (up != null) p.setUnitPrice(up);
+            }
 
             out.add(p);
         }

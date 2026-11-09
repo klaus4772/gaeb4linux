@@ -8,6 +8,7 @@ import com.example.gaebviewer.application.gaeb.GaebPdfExportService;
 import com.example.gaebviewer.application.gaeb.PriceNumberParser;
 import com.example.gaebviewer.application.gaeb.GaebSchemaVersion;
 import com.example.gaebviewer.domain.GaebPosition;
+import com.example.gaebviewer.domain.GaebPriceCalculator;
 import com.example.gaebviewer.domain.GaebProject;
 import com.example.gaebviewer.domain.GaebTextComplement;
 import com.vaadin.flow.component.button.Button;
@@ -215,7 +216,7 @@ public class GaebView extends VerticalLayout {
             if (currentPosition == null || !event.isFromClient()) return;
             var newPrice = PriceNumberParser.parse(event.getValue());
             if (newPrice.isPresent()) {
-                currentPosition.setUnitPrice(newPrice.get());
+                currentPosition.setUnitPrice(newPrice.get().setScale(2, RoundingMode.HALF_UP));
                 unitPriceDisplay.setValue(formatPrice(currentPosition.getUnitPrice()));
                 totalPriceDisplay.setValue(formatPrice(currentPosition.getTotalPrice()));
                 updateLvSum();
@@ -368,9 +369,7 @@ public class GaebView extends VerticalLayout {
 
     /** Summiert die Gesamtpreise aller Positionen und zeigt das Ergebnis im LV-Summen-Feld. */
     private void updateLvSum() {
-        BigDecimal sum = allPositions.stream()
-                .map(GaebPosition::getTotalPrice)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal sum = GaebPriceCalculator.sum(allPositions);
         lvSumDisplay.setValue(formatPrice(sum));
     }
 

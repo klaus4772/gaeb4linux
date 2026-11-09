@@ -7,8 +7,10 @@ import java.util.List;
 public class GaebPosition {
 
     private String number;
+    private String originalNumber;
     private String shortText;
     private String longText;
+    private boolean hierarchyStage;
 
     private BigDecimal quantity;
     private String unit;
@@ -20,12 +22,20 @@ public class GaebPosition {
         return number;
     }
 
+    public String getOriginalNumber() {
+        return originalNumber;
+    }
+
     public String getShortText() {
         return shortText;
     }
 
     public String getLongText() {
         return longText;
+    }
+
+    public boolean isHierarchyStage() {
+        return hierarchyStage;
     }
 
     public BigDecimal getQuantity() {
@@ -48,12 +58,20 @@ public class GaebPosition {
         this.number = number;
     }
 
+    public void setOriginalNumber(String originalNumber) {
+        this.originalNumber = originalNumber;
+    }
+
     public void setShortText(String shortText) {
         this.shortText = shortText;
     }
 
     public void setLongText(String longText) {
         this.longText = longText;
+    }
+
+    public void setHierarchyStage(boolean hierarchyStage) {
+        this.hierarchyStage = hierarchyStage;
     }
 
     public void setQuantity(BigDecimal quantity) {
@@ -76,10 +94,7 @@ public class GaebPosition {
     }
 
     public BigDecimal getTotalPrice() {
-        if (quantity == null || unitPrice == null) {
-            return BigDecimal.ZERO;
-        }
-        return quantity.multiply(unitPrice);
+        return GaebPriceCalculator.totalFor(quantity, unitPrice);
     }
 
     public boolean hasBidderTextComplements() {

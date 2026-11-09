@@ -15,6 +15,7 @@ import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorPositi
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorTextComplementEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorTextComplementRepository;
 import com.example.gaebviewer.infrastructure.editor.persistence.SettingOptionKey;
+import com.example.gaebviewer.infrastructure.gaeb.GaebXmlParser;
 import jakarta.persistence.EntityNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,8 +26,11 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -49,6 +53,7 @@ public class GaebEditorPersistenceService {
     private final ProjectNumberService projectNumberService;
     private final GaebEditorSettingsService settingsService;
     private final OzFormattingService ozFormattingService;
+    private final GaebXmlParser gaebXmlParser;
 
     public GaebEditorPersistenceService(GaebDocumentRepository documentRepository,
                                          GaebEditorPositionRepository positionRepository,
@@ -57,7 +62,8 @@ public class GaebEditorPersistenceService {
                                          GaebDocumentOzLevelRepository ozLevelRepository,
                                          ProjectNumberService projectNumberService,
                                          GaebEditorSettingsService settingsService,
-                                         OzFormattingService ozFormattingService) {
+                                         OzFormattingService ozFormattingService,
+                                         GaebXmlParser gaebXmlParser) {
         this.documentRepository = documentRepository;
         this.positionRepository = positionRepository;
         this.textComplementRepository = textComplementRepository;
@@ -66,6 +72,7 @@ public class GaebEditorPersistenceService {
         this.projectNumberService = projectNumberService;
         this.settingsService = settingsService;
         this.ozFormattingService = ozFormattingService;
+        this.gaebXmlParser = gaebXmlParser;
     }
 
     public GaebDocumentEntity importDocument(byte[] originalContent, String originalFilename, GaebProject project) {
@@ -78,6 +85,7 @@ public class GaebEditorPersistenceService {
                                              boolean editable) {
         Instant now = Instant.now();
         String projectNumber = projectNumberService.nextProjectNumber();
+        List<NewLvOzLevelCommand> inferredOzLevels = inferOzLevels(project);
         GaebDocumentEntity document = new GaebDocumentEntity(
                 UUID.randomUUID(),
                 projectNumber,
@@ -112,14 +120,12 @@ public class GaebEditorPersistenceService {
                 null,
                 null,
                 null,
-                0,
+                inferredOzLevels.size(),
                 originalContent,
                 sha256Hex(originalContent),
                 now);
-        document.setWorkingContent(originalContent.clone());
-        document.setWorkingChecksumSha256(sha256Hex(originalContent));
-        document.setWorkingUpdatedAt(now);
         documentRepository.save(document);
+        persistOzLevels(document, inferredOzLevels);
 
         int sortOrder = 0;
         List<GaebBoQ> boqs = project.getBoqs();
@@ -139,6 +145,10 @@ public class GaebEditorPersistenceService {
                         position.getUnit(),
                         position.getUnitPrice(),
                         now);
+                entity.setOriginalPositionNumber(position.getOriginalNumber() == null
+                        ? position.getNumber()
+                        : position.getOriginalNumber());
+                entity.setHierarchyStage(position.isHierarchyStage());
                 positionRepository.save(entity);
 
                 for (GaebTextComplement complement : position.getBidderTextComplements()) {
@@ -192,7 +202,7 @@ public class GaebEditorPersistenceService {
         validateOzStructure(ozLevels);
         validateConfiguredSelections(command);
 
-        byte[] emptyGaebContent = "<GAEB/>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] emptyGaebContent = "<GAEB/>".getBytes(StandardCharsets.UTF_8);
         Instant now = Instant.now();
         String projectNumber = projectNumberService.nextProjectNumber();
         String boqId = normalizeOrDefault(command.boqId(), "1");
@@ -235,9 +245,6 @@ public class GaebEditorPersistenceService {
                 emptyGaebContent,
                 sha256Hex(emptyGaebContent),
                 now);
-        document.setWorkingContent(emptyGaebContent.clone());
-        document.setWorkingChecksumSha256(sha256Hex(emptyGaebContent));
-        document.setWorkingUpdatedAt(now);
         GaebDocumentEntity saved = documentRepository.save(document);
         persistOzLevels(saved, ozLevels);
         return saved;
@@ -252,7 +259,42 @@ public class GaebEditorPersistenceService {
         GaebDocumentEntity document = documentRepository.findById(documentId)
                 .orElseThrow(() -> new EntityNotFoundException("No GAEB document found for id " + documentId));
         document.setEditable(editable);
-        refreshWorkingVersion(documentId);
+        return document;
+    }
+
+    public GaebDocumentEntity updateMetadata(UUID documentId, NewLvCreationCommand command) {
+        List<NewLvOzLevelCommand> ozLevels = command.ozLevels() == null ? List.of() : command.ozLevels();
+        validateOzStructure(ozLevels);
+
+        GaebDocumentEntity document = requireDocument(documentId);
+        document.updateMetadata(
+                command.namePrj(),
+                command.lblPrj(),
+                normalizeOrDefault(command.boqId(), "1"),
+                command.name(),
+                command.lblBoq(),
+                command.ownerId(),
+                command.constructionSiteId(),
+                command.cur(),
+                command.curLbl(),
+                command.cpvCode(),
+                command.bidDate(),
+                command.openDate(),
+                command.openTime(),
+                command.cnstStart(),
+                command.cnstEnd(),
+                command.evalEnd(),
+                command.submLoc(),
+                command.warrDur(),
+                command.warrUnit(),
+                command.contrNo(),
+                command.contrDate(),
+                command.requesterId(),
+                command.cat(),
+                ozLevels.size());
+
+        ozLevelRepository.deleteAll(ozLevelRepository.findByDocumentIdOrderByLevelNoAsc(documentId));
+        persistOzLevels(document, ozLevels);
         return document;
     }
 
@@ -266,9 +308,11 @@ public class GaebEditorPersistenceService {
         return ozLevelRepository.findByDocumentIdOrderByLevelNoAsc(documentId);
     }
 
-    @Transactional(readOnly = true)
     public List<GaebEditorPositionEntity> loadPositions(UUID documentId) {
-        return positionRepository.findByDocumentIdAndDeletedFalseOrderBySortOrderAsc(documentId);
+        List<GaebEditorPositionEntity> positions =
+                positionRepository.findByDocumentIdAndDeletedFalseOrderBySortOrderAsc(documentId);
+        restoreLegacyElementTypes(documentId, positions);
+        return positions;
     }
 
     @Transactional(readOnly = true)
@@ -278,6 +322,12 @@ public class GaebEditorPersistenceService {
 
     @Transactional(readOnly = true)
     public String generateNextOz(UUID documentId, String parentOz, Integer level, Integer startValue) {
+        return generateNextOz(documentId, parentOz, level, startValue, null);
+    }
+
+    @Transactional(readOnly = true)
+    public String generateNextOz(
+            UUID documentId, String parentOz, Integer level, Integer startValue, Integer boqIndex) {
         requireDocument(documentId);
         List<GaebDocumentOzLevelEntity> levels = loadOzLevels(documentId);
         if (levels.isEmpty()) {
@@ -303,6 +353,9 @@ public class GaebEditorPersistenceService {
 
         Integer maxValue = null;
         for (GaebEditorPositionEntity position : loadPositions(documentId)) {
+            if (boqIndex != null && position.getBoqIndex() != boqIndex) {
+                continue;
+            }
             String oz = position.getPositionNumber();
             if (oz == null || !matchesParentAndLevel(oz, normalizedParent, targetLevel)) {
                 continue;
@@ -329,19 +382,22 @@ public class GaebEditorPersistenceService {
                 .orElseThrow(() -> new EntityNotFoundException("No GAEB document found for id " + documentId));
     }
 
-    @Transactional(readOnly = true)
-    public byte[] exportWorkingBytes(UUID documentId) {
-        return documentRepository.findById(documentId)
-                .map(GaebDocumentEntity::getWorkingContent)
-                .orElseThrow(() -> new EntityNotFoundException("No GAEB document found for id " + documentId));
-    }
-
     public GaebEditorPositionEntity updateText(UUID positionId, String shortText, String longText) {
         GaebEditorPositionEntity position = requirePosition(positionId);
         requireEditable(position);
         position.setShortText(shortText);
         position.setLongText(longText);
-        refreshWorkingVersion(position.getDocument().getId());
+        return position;
+    }
+
+    public GaebEditorPositionEntity updateHierarchyStageText(UUID positionId, String text) {
+        GaebEditorPositionEntity position = requirePosition(positionId);
+        requireEditable(position);
+        if (!position.isHierarchyStage()) {
+            throw new IllegalArgumentException("The selected entry is not a hierarchy stage");
+        }
+        position.setShortText(text);
+        position.setLongText(null);
         return position;
     }
 
@@ -350,14 +406,24 @@ public class GaebEditorPersistenceService {
         requireEditable(position);
         position.setQuantity(quantity);
         position.setUnit(unit);
-        refreshWorkingVersion(position.getDocument().getId());
         return position;
     }
 
     public GaebEditorPositionEntity updateUnitPrice(UUID positionId, BigDecimal unitPrice) {
         GaebEditorPositionEntity position = requirePosition(positionId);
         position.setUnitPrice(unitPrice);
-        refreshWorkingVersion(position.getDocument().getId());
+        return position;
+    }
+
+    public GaebEditorPositionEntity updateInternalUnit(UUID positionId, String internalUnit) {
+        GaebEditorPositionEntity position = requirePosition(positionId);
+        position.setInternalUnit(internalUnit);
+        return position;
+    }
+
+    public GaebEditorPositionEntity updateInternalServiceNumber(UUID positionId, String internalServiceNumber) {
+        GaebEditorPositionEntity position = requirePosition(positionId);
+        position.setInternalServiceNumber(internalServiceNumber);
         return position;
     }
 
@@ -365,7 +431,6 @@ public class GaebEditorPersistenceService {
         GaebEditorPositionEntity position = requirePosition(positionId);
         requireEditable(position);
         position.setPositionNumber(newPositionNumber);
-        refreshWorkingVersion(position.getDocument().getId());
         return position;
     }
 
@@ -389,7 +454,6 @@ public class GaebEditorPersistenceService {
         position.setQuantity(quantity);
         position.setUnit(unit);
         position.setUnitPrice(unitPrice);
-        refreshWorkingVersion(position.getDocument().getId());
         return position;
     }
 
@@ -400,7 +464,6 @@ public class GaebEditorPersistenceService {
             descendant.setDeleted(true);
         }
         position.setDeleted(true);
-        refreshWorkingVersion(position.getDocument().getId());
     }
 
     public int countPositionDescendants(UUID positionId) {
@@ -415,6 +478,7 @@ public class GaebEditorPersistenceService {
         requireEditable(position);
         List<GaebEditorPositionEntity> siblings = loadPositions(position.getDocument().getId()).stream()
                 .filter(candidate -> candidate.getBoqIndex() == position.getBoqIndex())
+                .filter(candidate -> candidate.isHierarchyStage() == position.isHierarchyStage())
                 .filter(candidate -> Objects.equals(parentNumber(candidate.getPositionNumber()),
                         parentNumber(position.getPositionNumber())))
                 .toList();
@@ -427,7 +491,6 @@ public class GaebEditorPersistenceService {
         int sortOrder = position.getSortOrder();
         position.setSortOrder(adjacent.getSortOrder());
         adjacent.setSortOrder(sortOrder);
-        refreshWorkingVersion(position.getDocument().getId());
         return true;
     }
 
@@ -460,25 +523,43 @@ public class GaebEditorPersistenceService {
                 Instant.now());
         copy.setOriginalPositionNumber(null);
         copy.setCopiedFromPositionId(source.getId());
+        copy.setInternalUnit(source.getInternalUnit());
+        copy.setInternalServiceNumber(source.getInternalServiceNumber());
+        copy.setHierarchyStage(source.isHierarchyStage());
+        if (source.isHierarchyStage()) {
+            copy.setLongText(null);
+        }
         positionRepository.save(copy);
 
-        for (GaebEditorTextComplementEntity complement : textComplementRepository.findByPositionId(source.getId())) {
-            textComplementRepository.save(new GaebEditorTextComplementEntity(
-                    UUID.randomUUID(),
-                    copy,
-                    complement.getMarkLabel(),
-                    complement.getCaption(),
-                    complement.getBody(),
-                    complement.getPlaceholder(),
-                    complement.getTail(),
-                    complement.isRequired()));
+        if (!source.isHierarchyStage()) {
+            for (GaebEditorTextComplementEntity complement : textComplementRepository.findByPositionId(source.getId())) {
+                textComplementRepository.save(new GaebEditorTextComplementEntity(
+                        UUID.randomUUID(),
+                        copy,
+                        complement.getMarkLabel(),
+                        complement.getCaption(),
+                        complement.getBody(),
+                        complement.getPlaceholder(),
+                        complement.getTail(),
+                        complement.isRequired()));
+            }
         }
 
-        refreshWorkingVersion(source.getDocument().getId());
         return copy;
     }
 
     public GaebEditorPositionEntity createPosition(UUID documentId,
+                                                   String positionNumber,
+                                                   BigDecimal quantity,
+                                                   String unit,
+                                                   String shortText,
+                                                   String longText,
+                                                   BigDecimal unitPrice) {
+        return createPosition(documentId, null, positionNumber, quantity, unit, shortText, longText, unitPrice);
+    }
+
+    public GaebEditorPositionEntity createPosition(UUID documentId,
+                                                   UUID referencePositionId,
                                                    String positionNumber,
                                                    BigDecimal quantity,
                                                    String unit,
@@ -491,12 +572,31 @@ public class GaebEditorPersistenceService {
             throw new IllegalStateException("Positions can only be created for editable LV");
         }
         requireNonEmptyOz(positionNumber);
-        int nextSortOrder = positionRepository.countByDocumentId(documentId);
+        GaebEditorPositionEntity reference = referencePositionId == null
+                ? null
+                : loadPosition(referencePositionId).orElseThrow(() ->
+                        new EntityNotFoundException("No GAEB editor position found for id " + referencePositionId));
+        if (reference != null && !reference.getDocument().getId().equals(documentId)) {
+            throw new IllegalArgumentException("Position does not belong to project");
+        }
+        List<GaebEditorPositionEntity> siblings = loadPositions(documentId).stream()
+                .filter(position -> reference == null || position.getBoqIndex() == reference.getBoqIndex())
+                .filter(position -> !position.isHierarchyStage())
+                .filter(position -> Objects.equals(parentNumber(position.getPositionNumber()),
+                        parentNumber(positionNumber)))
+                .toList();
+        GaebEditorPositionEntity lastSibling = siblings.stream()
+                .max(Comparator.comparingInt(GaebEditorPositionEntity::getSortOrder))
+                .orElse(null);
+        GaebEditorPositionEntity insertionAnchor = lastSibling != null ? lastSibling : reference;
+        int nextSortOrder = insertionAnchor == null
+                ? positionRepository.countByDocumentId(documentId)
+                : openInsertionSlotAfter(insertionAnchor);
         GaebEditorPositionEntity created = new GaebEditorPositionEntity(
                 UUID.randomUUID(),
                 document,
-                0,
-                "Leistungsverzeichnis",
+                insertionAnchor == null ? 0 : insertionAnchor.getBoqIndex(),
+                insertionAnchor == null ? "Leistungsverzeichnis" : insertionAnchor.getBoqTitle(),
                 nextSortOrder,
                 positionNumber,
                 shortText,
@@ -505,9 +605,67 @@ public class GaebEditorPersistenceService {
                 unit,
                 unitPrice,
                 Instant.now());
+        created.setOriginalPositionNumber(null);
         GaebEditorPositionEntity saved = positionRepository.save(created);
-        refreshWorkingVersion(documentId);
         return saved;
+    }
+
+    public List<GaebEditorPositionEntity> createHierarchyStages(
+            UUID documentId, UUID referencePositionId, List<HierarchyStageCreateCommand> commands) {
+        GaebDocumentEntity document = requireDocument(documentId);
+        if (!document.isEditable()) {
+            throw new IllegalStateException("Hierarchy stages can only be created for editable LV");
+        }
+        GaebEditorPositionEntity reference = referencePositionId == null
+                ? null
+                : loadPosition(referencePositionId).orElseThrow(() ->
+                        new EntityNotFoundException("No GAEB editor position found for id " + referencePositionId));
+        if (reference != null && !reference.getDocument().getId().equals(documentId)) {
+            throw new IllegalArgumentException("Position does not belong to project");
+        }
+        int boqIndex = reference == null ? 0 : reference.getBoqIndex();
+        String boqTitle = reference == null ? "Leistungsverzeichnis" : reference.getBoqTitle();
+        List<HierarchyStageCreateCommand> orderedCommands = commands.stream()
+                .sorted(Comparator.comparingInt(command -> pathDepth(command.positionNumber())))
+                .toList();
+        List<GaebEditorPositionEntity> result = new ArrayList<>();
+        for (HierarchyStageCreateCommand command : orderedCommands) {
+            String number = command.positionNumber() == null ? "" : command.positionNumber().trim();
+            requireNonEmptyOz(number);
+            if (loadPositions(documentId).stream()
+                    .anyMatch(existing -> existing.getBoqIndex() == boqIndex
+                            && number.equals(existing.getPositionNumber()))) {
+                throw new IllegalArgumentException("A hierarchy entry already exists at " + number);
+            }
+            String parent = parentNumber(number);
+            if (parent != null && loadPositions(documentId).stream()
+                    .noneMatch(existing -> existing.getBoqIndex() == boqIndex
+                            && existing.isHierarchyStage()
+                            && parent.equals(existing.getPositionNumber()))) {
+                throw new IllegalArgumentException("Missing parent hierarchy stage: " + parent);
+            }
+            String text = command.text() == null ? "" : command.text().trim();
+            if (text.isEmpty()) {
+                throw new IllegalArgumentException("Text must not be empty for hierarchy stage " + number);
+            }
+            List<GaebEditorPositionEntity> siblings = loadPositions(documentId).stream()
+                    .filter(existing -> existing.getBoqIndex() == boqIndex && existing.isHierarchyStage())
+                    .filter(existing -> Objects.equals(parentNumber(existing.getPositionNumber()), parent))
+                    .toList();
+            GaebEditorPositionEntity anchor = siblings.stream()
+                    .max(Comparator.comparingInt(GaebEditorPositionEntity::getSortOrder))
+                    .orElse(reference);
+            int sortOrder = anchor == null
+                    ? positionRepository.countByDocumentId(documentId)
+                    : openInsertionSlotAfter(anchor);
+            GaebEditorPositionEntity created = new GaebEditorPositionEntity(
+                    UUID.randomUUID(), document, boqIndex, boqTitle, sortOrder, number,
+                    text, null, null, null, null, Instant.now());
+            created.setOriginalPositionNumber(null);
+            created.setHierarchyStage(true);
+            result.add(positionRepository.save(created));
+        }
+        return result;
     }
 
     public GaebEditorPositionEntity insertEmptyPositionAfter(UUID positionId, String positionNumber) {
@@ -530,7 +688,6 @@ public class GaebEditorPersistenceService {
                 Instant.now());
         inserted.setOriginalPositionNumber(null);
         GaebEditorPositionEntity saved = positionRepository.save(inserted);
-        refreshWorkingVersion(source.getDocument().getId());
         return saved;
     }
 
@@ -546,7 +703,6 @@ public class GaebEditorPersistenceService {
         if (!existing.isEmpty()) {
             GaebEditorTextComplementEntity first = existing.get(0);
             first.setBody(body);
-            refreshWorkingVersion(position.getDocument().getId());
             return first;
         }
         GaebEditorTextComplementEntity saved = textComplementRepository.save(new GaebEditorTextComplementEntity(
@@ -558,7 +714,6 @@ public class GaebEditorPersistenceService {
                 null,
                 null,
                 false));
-        refreshWorkingVersion(position.getDocument().getId());
         return saved;
     }
 
@@ -621,6 +776,12 @@ public class GaebEditorPersistenceService {
         return lastDot > 0 ? positionNumber.substring(0, lastDot) : null;
     }
 
+    private static int pathDepth(String positionNumber) {
+        return positionNumber == null || positionNumber.isBlank()
+                ? 0
+                : positionNumber.split("\\.").length;
+    }
+
     private GaebDocumentEntity requireDocument(UUID documentId) {
         return documentRepository.findById(documentId)
                 .orElseThrow(() -> new EntityNotFoundException("No GAEB document found for id " + documentId));
@@ -668,7 +829,59 @@ public class GaebEditorPersistenceService {
                     level.fillCharacter()
             ));
         }
+
         ozLevelRepository.saveAll(entities);
+    }
+
+    private List<NewLvOzLevelCommand> inferOzLevels(GaebProject project) {
+        List<String[]> positionSegments = project.getBoqs().stream()
+                .flatMap(boq -> boq.getPositions().stream())
+                .map(GaebPosition::getNumber)
+                .filter(number -> number != null && !number.isBlank())
+                .map(number -> number.split("\\."))
+                .toList();
+        int levelCount = Math.max(1, positionSegments.stream().mapToInt(segments -> segments.length).max().orElse(1));
+        List<NewLvOzLevelCommand> levels = new ArrayList<>();
+        for (int level = 0; level < levelCount; level++) {
+            int currentLevel = level;
+            int digits = Math.max(1, positionSegments.stream()
+                    .filter(segments -> segments.length > currentLevel)
+                    .mapToInt(segments -> segments[currentLevel].length())
+                    .max()
+                    .orElse(1));
+            levels.add(new NewLvOzLevelCommand(
+                    level + 1,
+                    "Stufe " + (level + 1),
+                    digits,
+                    1,
+                    "0"));
+        }
+
+        return levels;
+    }
+
+    private void restoreLegacyElementTypes(UUID documentId, List<GaebEditorPositionEntity> positions) {
+        if (positions.stream().noneMatch(position -> !position.hasKnownElementType())) {
+            return;
+        }
+        GaebDocumentEntity document = requireDocument(documentId);
+        Map<String, Boolean> hierarchyTypes = new LinkedHashMap<>();
+        GaebProject originalProject = gaebXmlParser.parse(
+                new java.io.ByteArrayInputStream(document.getOriginalContent()));
+        for (int boqIndex = 0; boqIndex < originalProject.getBoqs().size(); boqIndex++) {
+            for (GaebPosition original : originalProject.getBoqs().get(boqIndex).getPositions()) {
+                if (original.getOriginalNumber() != null) {
+                    hierarchyTypes.putIfAbsent(
+                            boqIndex + ":" + original.getOriginalNumber(), original.isHierarchyStage());
+                }
+            }
+        }
+        for (GaebEditorPositionEntity position : positions) {
+            if (!position.hasKnownElementType()) {
+                position.setHierarchyStage(hierarchyTypes.getOrDefault(
+                        position.getBoqIndex() + ":" + position.getOriginalPositionNumber(), false));
+            }
+        }
     }
 
     private String normalizeOrDefault(String value, String fallback) {
@@ -732,51 +945,4 @@ public class GaebEditorPersistenceService {
         }
     }
 
-    private void refreshWorkingVersion(UUID documentId) {
-        GaebDocumentEntity document = requireDocument(documentId);
-        byte[] snapshot = buildWorkingSnapshot(documentId);
-        document.setWorkingContent(snapshot);
-        document.setWorkingChecksumSha256(sha256Hex(snapshot));
-        document.setWorkingUpdatedAt(Instant.now());
-    }
-
-    private byte[] buildWorkingSnapshot(UUID documentId) {
-        GaebDocumentEntity document = requireDocument(documentId);
-        List<GaebEditorPositionEntity> positions = loadPositions(documentId);
-        StringBuilder builder = new StringBuilder();
-        builder.append("GAEB-WORKING-SNAPSHOT-V1\n");
-        builder.append("projectNumber=").append(escape(document.getProjectNumber())).append('\n');
-        builder.append("projectId=").append(document.getId()).append('\n');
-        builder.append("editable=").append(document.isEditable()).append('\n');
-        for (GaebEditorPositionEntity p : positions) {
-            builder.append("position|")
-                    .append(escape(p.getPositionNumber())).append('|')
-                    .append(escape(decimalString(p.getQuantity()))).append('|')
-                    .append(escape(p.getUnit())).append('|')
-                    .append(escape(p.getShortText())).append('|')
-                    .append(escape(p.getLongText())).append('|')
-                    .append(escape(decimalString(p.getUnitPrice())))
-                    .append('\n');
-            for (GaebEditorTextComplementEntity complement : textComplementRepository.findByPositionId(p.getId())) {
-                builder.append("textAddition|")
-                        .append(escape(p.getPositionNumber())).append('|')
-                        .append(escape(complement.getBody()))
-                        .append('\n');
-            }
-        }
-        return builder.toString().getBytes(StandardCharsets.UTF_8);
-    }
-
-    private String decimalString(BigDecimal value) {
-        return value == null ? "" : value.toPlainString();
-    }
-
-    private String escape(String value) {
-        if (value == null) {
-            return "";
-        }
-        return value.replace("\\", "\\\\")
-                .replace("\n", "\\n")
-                .replace("|", "\\|");
-    }
 }

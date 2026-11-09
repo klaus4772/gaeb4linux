@@ -8,6 +8,7 @@ import jakarta.persistence.Table;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -128,15 +129,6 @@ public class GaebDocumentEntity {
     @Column(name = "original_checksum_sha256", length = 64, nullable = false)
     private String originalChecksumSha256;
 
-    @Column(name = "working_content", length = 100_000_000, nullable = false)
-    private byte[] workingContent;
-
-    @Column(name = "working_checksum_sha256", length = 64, nullable = false)
-    private String workingChecksumSha256;
-
-    @Column(name = "working_updated_at", nullable = false)
-    private Instant workingUpdatedAt;
-
     @Column(name = "imported_at", nullable = false)
     private Instant importedAt;
 
@@ -242,6 +234,58 @@ public class GaebDocumentEntity {
 
     public void setEditable(boolean editable) {
         this.editable = editable;
+    }
+
+    public void updateMetadata(String namePrj,
+                               String lblPrj,
+                               String boqId,
+                               String nameValue,
+                               String lblBoq,
+                               UUID ownerId,
+                               UUID cnstSiteId,
+                               String cur,
+                               String curLbl,
+                               String cpvCode,
+                               LocalDate bidDate,
+                               LocalDate openDate,
+                               LocalTime openTime,
+                               LocalDate cnstStart,
+                               LocalDate cnstEnd,
+                               LocalDate evalEnd,
+                               String submLoc,
+                               String warrDur,
+                               String warrUnit,
+                               String contrNo,
+                               LocalDate contrDate,
+                               UUID requesterId,
+                               String cat,
+                               int hierarchyLevelCount) {
+        this.projectName = namePrj;
+        this.namePrj = namePrj;
+        this.lblPrj = lblPrj;
+        this.boqId = boqId;
+        this.nameValue = nameValue;
+        this.lblBoq = lblBoq;
+        this.ownerId = ownerId;
+        this.cnstSiteId = cnstSiteId;
+        this.cur = cur;
+        this.currencyCode = cur == null || cur.isBlank() ? "EUR" : cur.trim().toUpperCase(Locale.ROOT);
+        this.curLbl = curLbl;
+        this.cpvCode = cpvCode;
+        this.bidDate = bidDate;
+        this.openDate = openDate;
+        this.openTime = openTime;
+        this.cnstStart = cnstStart;
+        this.cnstEnd = cnstEnd;
+        this.evalEnd = evalEnd;
+        this.submLoc = submLoc;
+        this.warrDur = warrDur;
+        this.warrUnit = warrUnit;
+        this.contrNo = contrNo;
+        this.contrDate = contrDate;
+        this.requesterId = requesterId;
+        this.cat = cat;
+        this.hierarchyLevelCount = hierarchyLevelCount;
     }
 
     public String getWorkingFilename() {
@@ -366,30 +410,6 @@ public class GaebDocumentEntity {
 
     public String getOriginalChecksumSha256() {
         return originalChecksumSha256;
-    }
-
-    public byte[] getWorkingContent() {
-        return workingContent;
-    }
-
-    public void setWorkingContent(byte[] workingContent) {
-        this.workingContent = workingContent;
-    }
-
-    public String getWorkingChecksumSha256() {
-        return workingChecksumSha256;
-    }
-
-    public void setWorkingChecksumSha256(String workingChecksumSha256) {
-        this.workingChecksumSha256 = workingChecksumSha256;
-    }
-
-    public Instant getWorkingUpdatedAt() {
-        return workingUpdatedAt;
-    }
-
-    public void setWorkingUpdatedAt(Instant workingUpdatedAt) {
-        this.workingUpdatedAt = workingUpdatedAt;
     }
 
     public Instant getImportedAt() {

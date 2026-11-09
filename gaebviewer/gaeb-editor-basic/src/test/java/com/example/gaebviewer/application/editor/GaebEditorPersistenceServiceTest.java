@@ -6,8 +6,10 @@ import com.example.gaebviewer.domain.GaebPosition;
 import com.example.gaebviewer.domain.GaebProject;
 import com.example.gaebviewer.domain.GaebTextComplement;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebDocumentEntity;
+import com.example.gaebviewer.infrastructure.editor.persistence.GaebDocumentOzLevelEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorPositionEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorPositionExtraEntity;
+import com.example.gaebviewer.infrastructure.editor.persistence.GaebAllowedUnitEntity;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -29,6 +31,12 @@ class GaebEditorPersistenceServiceTest {
     @Autowired
     private GaebEditorPersistenceService service;
 
+    @Autowired
+    private GaebEditorSettingsService settingsService;
+
+    @Autowired
+    private EditorApplicationService editorApplicationService;
+
     @Test
     void importPersistsOriginalBytesUntouchedAndAStructuredPositionMirror() {
         byte[] original = "<GAEB>dummy original content</GAEB>".getBytes(StandardCharsets.UTF_8);
@@ -46,6 +54,9 @@ class GaebEditorPersistenceServiceTest {
         assertThat(positions.get(0).getPositionNumber()).isEqualTo("1.1");
         assertThat(positions.get(0).getOriginalPositionNumber()).isEqualTo("1.1");
         assertThat(positions.get(1).getPositionNumber()).isEqualTo("1.2");
+        assertThat(service.loadOzLevels(document.getId())).hasSize(2)
+                .extracting(GaebDocumentOzLevelEntity::getLevelLabel)
+                .containsExactly("Stufe 1", "Stufe 2");
     }
 
     @Test
@@ -59,6 +70,37 @@ class GaebEditorPersistenceServiceTest {
 
         assertThat(service.loadDocument(document.getId()).orElseThrow().getGaebVersion())
                 .isEqualTo(version);
+    }
+
+    @Test
+    void updateMetadataPersistsAllFieldsAndReplacesOzStructure() {
+        GaebDocumentEntity original = service.importDocument(
+                "<GAEB/>".getBytes(StandardCharsets.UTF_8), "test.d81", sampleProject());
+        String projectNumber = original.getProjectNumber();
+
+        NewLvCreationCommand command = new NewLvCreationCommand(
+                "Neuer Projektname", "Projektbeschreibung", "2", "Leistungsbeschreibung", "BoQ-Label",
+                null, null, "EUR", "Euro", "12345678", null, null, null,
+                null, null, null, "Abgabeort", "5", "Jahre", "Vertragsnummer", null,
+                null, "Kategorie",
+                List.of(new NewLvOzLevelCommand(1, "Titel", 3, 2, "0"),
+                        new NewLvOzLevelCommand(2, "Position", 4, 1, "0")));
+
+        service.updateMetadata(original.getId(), command);
+
+        GaebDocumentEntity updated = service.loadDocument(original.getId()).orElseThrow();
+        assertThat(updated.getProjectNumber()).isEqualTo(projectNumber);
+        assertThat(updated.getProjectName()).isEqualTo("Neuer Projektname");
+        assertThat(updated.getLblPrj()).isEqualTo("Projektbeschreibung");
+        assertThat(updated.getBoqId()).isEqualTo("2");
+        assertThat(updated.getNameValue()).isEqualTo("Leistungsbeschreibung");
+        assertThat(updated.getCur()).isEqualTo("EUR");
+        assertThat(updated.getCurrencyCode()).isEqualTo("EUR");
+        assertThat(updated.getSubmLoc()).isEqualTo("Abgabeort");
+        assertThat(updated.getHierarchyLevelCount()).isEqualTo(2);
+        assertThat(service.loadOzLevels(original.getId()))
+                .extracting(GaebDocumentOzLevelEntity::getLevelLabel)
+                .containsExactly("Titel", "Position");
     }
 
     @Test
@@ -98,6 +140,65 @@ class GaebEditorPersistenceServiceTest {
         assertThat(updated.getQuantity()).isEqualByComparingTo("3.000");
         assertThat(updated.getUnit()).isEqualTo("St");
         assertThat(updated.getUnitPrice()).isEqualByComparingTo("42.00");
+        editorApplicationService.updatePosition(document.getId(), positionId,
+                new PositionUpdateCommand(null, null, null, null, null, null, null, "m²", true,
+                        "INT-01", true));
+        assertThat(service.loadPositions(document.getId()).get(0).getInternalUnit()).isEqualTo("m²");
+        assertThat(service.loadPositions(document.getId()).get(0).getInternalServiceNumber()).isEqualTo("INT-01");
+    }
+
+    @Test
+    void allowedUnitsSupportDimensionsAndRejectEquivalentAliases() {
+        GaebAllowedUnitEntity unit = settingsService.addAllowedUnit("M²", 2);
+
+        GaebAllowedUnitEntity persisted = settingsService.loadAllowedUnits().get(0);
+        assertThat(persisted.getUnit()).isEqualTo("M²");
+        assertThat(persisted.getDimension()).isEqualTo(2);
+        assertThat(GaebEditorSettingsService.normalizeUnitForComparison("m2"))
+                .isEqualTo(GaebEditorSettingsService.normalizeUnitForComparison("M²"));
+        assertThat(GaebEditorSettingsService.normalizeUnitForComparison("Stck"))
+                .isEqualTo(GaebEditorSettingsService.normalizeUnitForComparison("ST"));
+        assertThatThrownBy(() -> settingsService.addAllowedUnit("m2", 2))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> settingsService.addAllowedUnit("cm", 4))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        settingsService.deleteAllowedUnit(unit.getId());
+        assertThat(settingsService.loadAllowedUnits()).isEmpty();
+    }
+
+    @Test
+    void internalServicesCanBeManagedAndRejectDuplicateNumbers() {
+        var internalService = settingsService.addInternalService("L-001", "Erdarbeiten", "Aushub und Abtransport");
+        assertThat(settingsService.loadInternalServices())
+                .extracting("serviceNumber")
+                .containsExactly("L-001");
+
+        settingsService.updateInternalService(
+                internalService.getId(), "L-002", "Bodenarbeiten", "Bearbeitung des Bodens");
+        assertThat(settingsService.loadInternalServices().get(0).getShortText()).isEqualTo("Bodenarbeiten");
+        assertThatThrownBy(() -> settingsService.addInternalService("L-002", "Andere Leistung", "Langtext"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        settingsService.deleteInternalService(internalService.getId());
+        assertThat(settingsService.loadInternalServices()).isEmpty();
+    }
+
+    @Test
+    void createsPositionAfterLastPositionInSelectedHierarchy() {
+        GaebDocumentEntity document = service.importDocument(
+                "<GAEB/>".getBytes(StandardCharsets.UTF_8), "test.d81", sampleProject());
+        List<GaebEditorPositionEntity> existing = service.loadPositions(document.getId());
+
+        GaebEditorPositionEntity created = editorApplicationService.createPosition(
+                document.getId(),
+                existing.get(0).getId(),
+                new PositionCreateCommand("1.3", null, null, null, null, null, null));
+
+        assertThat(service.loadPositions(document.getId()))
+                .extracting(GaebEditorPositionEntity::getPositionNumber)
+                .containsExactly("1.1", "1.2", "1.3");
+        assertThat(created.getSortOrder()).isGreaterThan(existing.get(1).getSortOrder());
     }
 
     @Test
@@ -204,6 +305,53 @@ class GaebEditorPersistenceServiceTest {
     }
 
     @Test
+    void hierarchyStagesRemainDistinctWhenCopiedAndDeleteTheirDescendants() {
+        GaebProject project = new GaebProject();
+        project.setGaebVersion("DA81");
+        GaebBoQ boq = new GaebBoQ();
+        boq.setTitle("Leistungsverzeichnis");
+
+        GaebPosition stage = new GaebPosition();
+        stage.setNumber("1");
+        stage.setShortText("Kapitel");
+        stage.setHierarchyStage(true);
+        GaebPosition child = new GaebPosition();
+        child.setNumber("1.1");
+        child.setShortText("Position");
+        child.setQuantity(BigDecimal.ONE);
+        child.setUnitPrice(new BigDecimal("2"));
+        boq.addPosition(stage);
+        boq.addPosition(child);
+        project.addBoQ(boq);
+
+        GaebDocumentEntity document = service.importDocument(
+                "<GAEB/>".getBytes(StandardCharsets.UTF_8), "test.d81", project);
+        GaebEditorPositionEntity storedStage = service.loadPositions(document.getId()).get(0);
+        GaebEditorPositionEntity storedChild = service.loadPositions(document.getId()).get(1);
+
+        GaebEditorPositionEntity copy = service.copyPosition(storedStage.getId(), "2");
+        assertThat(copy.isHierarchyStage()).isTrue();
+        assertThat(copy.getShortText()).isEqualTo("Kapitel");
+        assertThat(copy.getLongText()).isNull();
+        assertThat(copy.getQuantity()).isNull();
+        assertThat(copy.getUnit()).isNull();
+        assertThat(copy.getUnitPrice()).isNull();
+        assertThat(service.countPositionDescendants(storedStage.getId())).isEqualTo(1);
+
+        assertThat(service.movePositionUp(copy.getId())).isTrue();
+        assertThat(service.loadPositions(document.getId()))
+                .extracting(GaebEditorPositionEntity::getId)
+                .containsExactly(copy.getId(), storedStage.getId(), storedChild.getId());
+
+        service.deletePosition(storedStage.getId());
+
+        assertThat(service.loadPositions(document.getId()))
+                .extracting(GaebEditorPositionEntity::getPositionNumber)
+                .containsExactly("2");
+        assertThat(service.loadPositions(document.getId()).get(0).isHierarchyStage()).isTrue();
+    }
+
+    @Test
     void insertsEmptyPositionWithRequestedNumberImmediatelyAfterSelectedPosition() {
         GaebDocumentEntity document = service.importDocument(
                 "<GAEB/>".getBytes(StandardCharsets.UTF_8), "test.d81", sampleProject());
@@ -307,20 +455,15 @@ class GaebEditorPersistenceServiceTest {
     }
 
     @Test
-    void originalAndWorkingVersionAreStoredSeparately() {
+    void originalDocumentRemainsUnchangedAfterEdits() {
         byte[] original = "<GAEB>ORIGINAL</GAEB>".getBytes(StandardCharsets.UTF_8);
         GaebDocumentEntity document = service.importDocument(original, "test.d81", sampleProject(), true);
         UUID positionId = service.loadPositions(document.getId()).get(0).getId();
 
-        byte[] workingBefore = service.exportWorkingBytes(document.getId());
-        assertThat(workingBefore).isEqualTo(original);
-
         service.updateUnitPrice(positionId, new BigDecimal("99.99"));
 
         byte[] originalAfter = service.exportOriginalBytes(document.getId());
-        byte[] workingAfter = service.exportWorkingBytes(document.getId());
         assertThat(originalAfter).isEqualTo(original);
-        assertThat(workingAfter).isNotEqualTo(original);
     }
 
     private GaebProject sampleProject() {

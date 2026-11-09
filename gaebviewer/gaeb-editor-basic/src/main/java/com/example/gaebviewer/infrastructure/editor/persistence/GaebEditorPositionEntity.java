@@ -45,6 +45,9 @@ public class GaebEditorPositionEntity {
     @Column(name = "original_position_number")
     private String originalPositionNumber;
 
+    @Column(name = "hierarchy_stage")
+    private Boolean hierarchyStage;
+
     @Column(name = "short_text")
     private String shortText;
 
@@ -56,6 +59,12 @@ public class GaebEditorPositionEntity {
 
     @Column(name = "unit")
     private String unit;
+
+    @Column(name = "internal_unit", length = 20)
+    private String internalUnit;
+
+    @Column(name = "internal_service_number", length = 50)
+    private String internalServiceNumber;
 
     @Column(name = "unit_price")
     private BigDecimal unitPrice;
@@ -95,6 +104,7 @@ public class GaebEditorPositionEntity {
         this.sortOrder = sortOrder;
         this.positionNumber = positionNumber;
         this.originalPositionNumber = positionNumber;
+        this.hierarchyStage = false;
         this.shortText = shortText;
         this.longText = longText;
         this.quantity = quantity;
@@ -160,6 +170,18 @@ public class GaebEditorPositionEntity {
         this.originalPositionNumber = originalPositionNumber;
     }
 
+    public boolean isHierarchyStage() {
+        return Boolean.TRUE.equals(hierarchyStage);
+    }
+
+    public boolean hasKnownElementType() {
+        return hierarchyStage != null;
+    }
+
+    public void setHierarchyStage(boolean hierarchyStage) {
+        this.hierarchyStage = hierarchyStage;
+    }
+
     public String getShortText() {
         return shortText;
     }
@@ -190,6 +212,22 @@ public class GaebEditorPositionEntity {
 
     public void setUnit(String unit) {
         this.unit = unit;
+    }
+
+    public String getInternalUnit() {
+        return internalUnit;
+    }
+
+    public void setInternalUnit(String internalUnit) {
+        this.internalUnit = internalUnit;
+    }
+
+    public String getInternalServiceNumber() {
+        return internalServiceNumber;
+    }
+
+    public void setInternalServiceNumber(String internalServiceNumber) {
+        this.internalServiceNumber = internalServiceNumber;
     }
 
     public BigDecimal getUnitPrice() {

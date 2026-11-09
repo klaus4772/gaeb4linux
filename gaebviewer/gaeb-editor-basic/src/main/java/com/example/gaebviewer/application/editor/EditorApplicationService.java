@@ -36,6 +36,11 @@ public class EditorApplicationService {
         return persistenceService.createNewEmptyDocument(command);
     }
 
+    public GaebDocumentEntity updateDocumentMetadata(UUID documentId, NewLvCreationCommand command) {
+        requireDocument(documentId);
+        return persistenceService.updateMetadata(documentId, command);
+    }
+
     @Transactional(readOnly = true)
     public Optional<GaebDocumentEntity> loadDocument(UUID documentId) {
         return persistenceService.loadDocument(documentId);
@@ -71,9 +76,15 @@ public class EditorApplicationService {
     }
 
     public GaebEditorPositionEntity createPosition(UUID documentId, PositionCreateCommand command) {
+        return createPosition(documentId, null, command);
+    }
+
+    public GaebEditorPositionEntity createPosition(
+            UUID documentId, UUID referencePositionId, PositionCreateCommand command) {
         requireDocument(documentId);
         GaebEditorPositionEntity created = persistenceService.createPosition(
                 documentId,
+                referencePositionId,
                 command.oz(),
                 command.quantity(),
                 command.unit(),
@@ -90,6 +101,16 @@ public class EditorApplicationService {
     public GaebEditorPositionEntity updatePosition(UUID documentId, UUID positionId, PositionUpdateCommand command) {
         GaebDocumentEntity document = requireDocument(documentId);
         GaebEditorPositionEntity existing = requirePositionForProject(positionId, documentId);
+
+        if (existing.isHierarchyStage()) {
+            if (command.quantity() != null || command.unit() != null || command.unitPrice() != null
+                    || command.textAddition() != null || command.internalUnitProvided()
+                    || command.internalServiceProvided()) {
+                throw new IllegalArgumentException("Only hierarchy stage text can be changed");
+            }
+            persistenceService.updateHierarchyStageText(positionId, command.shortText());
+            return requirePositionForProject(positionId, documentId);
+        }
 
         if (document.isEditable()) {
             persistenceService.updatePosition(
@@ -111,6 +132,12 @@ public class EditorApplicationService {
             }
         }
 
+        if (command.internalUnitProvided()) {
+            persistenceService.updateInternalUnit(positionId, command.internalUnit());
+        }
+        if (command.internalServiceProvided()) {
+            persistenceService.updateInternalServiceNumber(positionId, command.internalServiceNumber());
+        }
         if (command.textAddition() != null) {
             persistenceService.upsertTextComplement(positionId, command.textAddition());
         }
@@ -139,6 +166,20 @@ public class EditorApplicationService {
         return persistenceService.insertEmptyPositionAfter(positionId, positionNumber);
     }
 
+    public List<GaebEditorPositionEntity> createHierarchyStages(
+            UUID documentId, UUID referencePositionId, List<HierarchyStageCreateCommand> commands) {
+        requireDocument(documentId);
+        if (referencePositionId != null) {
+            requirePositionForProject(referencePositionId, documentId);
+        }
+        return persistenceService.createHierarchyStages(documentId, referencePositionId, commands);
+    }
+
+    public GaebEditorPositionEntity updateHierarchyStageText(UUID documentId, UUID positionId, String text) {
+        requirePositionForProject(positionId, documentId);
+        return persistenceService.updateHierarchyStageText(positionId, text);
+    }
+
     public GaebEditorPositionEntity copyPosition(UUID documentId, UUID positionId, String newOz) {
         requirePositionForProject(positionId, documentId);
         return persistenceService.copyPosition(positionId, newOz);
@@ -150,13 +191,14 @@ public class EditorApplicationService {
     }
 
     @Transactional(readOnly = true)
-    public byte[] exportOriginalBytes(UUID documentId) {
-        return persistenceService.exportOriginalBytes(documentId);
+    public String generateNextOz(
+            UUID documentId, String parentOz, Integer level, Integer startValue, Integer boqIndex) {
+        return persistenceService.generateNextOz(documentId, parentOz, level, startValue, boqIndex);
     }
 
     @Transactional(readOnly = true)
-    public byte[] exportWorkingBytes(UUID documentId) {
-        return persistenceService.exportWorkingBytes(documentId);
+    public byte[] exportOriginalBytes(UUID documentId) {
+        return persistenceService.exportOriginalBytes(documentId);
     }
 
     private GaebDocumentEntity requireDocument(UUID documentId) {

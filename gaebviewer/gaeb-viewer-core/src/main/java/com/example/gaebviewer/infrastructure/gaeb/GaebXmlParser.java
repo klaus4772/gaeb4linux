@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import org.w3c.dom.*;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.XMLConstants;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -26,6 +27,11 @@ public class GaebXmlParser implements GaebImporter {
         try {
             DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
             factory.setNamespaceAware(true);
+            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
 
             DocumentBuilder builder = factory.newDocumentBuilder();
             Document doc = builder.parse(inputStream);
@@ -68,6 +74,8 @@ public class GaebXmlParser implements GaebImporter {
 
             GaebPosition position = new GaebPosition();
             position.setNumber(String.join(".", fullPath));
+            position.setOriginalNumber(position.getNumber());
+            position.setHierarchyStage("BoQCtgy".equals(localName(el)));
 
             // Category/title nodes (e.g. BoQCtgy) carry their label directly in a LblTx child
             // rather than in a nested Description/OutlineText; searching descendants for
@@ -76,7 +84,9 @@ public class GaebXmlParser implements GaebImporter {
             String lblTx = firstDirectChildText(el, "LblTx");
             if (lblTx != null && !lblTx.isBlank()) {
                 position.setShortText(lblTx.trim());
-                position.setLongText(lblTx.trim());
+                if (!position.isHierarchyStage()) {
+                    position.setLongText(lblTx.trim());
+                }
             } else {
                 NodeList outlineNodes = el.getElementsByTagNameNS("*", "OutlineText");
                 if (outlineNodes.getLength() > 0) {
@@ -124,6 +134,10 @@ public class GaebXmlParser implements GaebImporter {
             }
         }
         return null;
+    }
+
+    private String localName(Element element) {
+        return element.getLocalName() == null ? element.getTagName() : element.getLocalName();
     }
 
     private String recursiveExtractText(Node node) {
