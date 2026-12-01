@@ -53,19 +53,6 @@ public class ProjectNumberService {
         throw new IllegalStateException("Unable to generate unique project number after " + maxAttempts + " attempts");
     }
 
-    @Transactional(readOnly = true)
-    public String previewNextProjectNumber() {
-        GaebEditorSettingsEntity settings = settingsRepository.findById(GaebEditorSettingsEntity.SINGLETON_ID)
-                .orElse(new GaebEditorSettingsEntity(GaebEditorSettingsEntity.SINGLETON_ID, "P", 5));
-        if (settings.getProjectNumberDigits() < 1) {
-            throw new IllegalStateException("projectNumberDigits must be >= 1");
-        }
-        long nextValue = counterRepository.findById(GaebProjectNumberCounterEntity.SINGLETON_ID)
-                .map(GaebProjectNumberCounterEntity::getNextValue)
-                .orElse(1L);
-        return format(settings.getProjectNumberPrefix(), settings.getProjectNumberDigits(), nextValue);
-    }
-
     private String format(String prefix, int digits, long value) {
         String normalizedPrefix = prefix == null ? "" : prefix.trim().toUpperCase(Locale.ROOT);
         String number = String.format("%0" + digits + "d", value);

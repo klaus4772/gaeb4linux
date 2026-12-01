@@ -24,6 +24,14 @@ public class GaebXmlParser implements GaebImporter {
     }
 
     public GaebProject parse(InputStream inputStream) {
+        return parse(inputStream, false);
+    }
+
+    public GaebProject parseItems(InputStream inputStream) {
+        return parse(inputStream, true);
+    }
+
+    private GaebProject parse(InputStream inputStream, boolean itemsOnly) {
         try {
             DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
             factory.setNamespaceAware(true);
@@ -37,6 +45,9 @@ public class GaebXmlParser implements GaebImporter {
             Document doc = builder.parse(inputStream);
 
             Element root = doc.getDocumentElement();
+            if (itemsOnly && !"GAEB".equals(localName(root))) {
+                throw new IllegalArgumentException("Die Datei enthält kein GAEB-Dokument.");
+            }
             String namespace = root.getNamespaceURI();
 
             GaebProject project = new GaebProject();
@@ -46,7 +57,7 @@ public class GaebXmlParser implements GaebImporter {
             boq.setTitle("Leistungsverzeichnis");
             project.addBoQ(boq);
 
-            walkPositions(root, new ArrayList<>(), boq);
+            walkPositions(root, new ArrayList<>(), boq, itemsOnly);
 
             return project;
 
@@ -61,68 +72,62 @@ public class GaebXmlParser implements GaebImporter {
      * Ordnungszahl reflects its full hierarchical path (e.g. "1.2.12"), not just its own
      * RNoPart, joined by dots as GAEB specifies.
      */
-    private void walkPositions(Element el, List<String> ancestorPath, GaebBoQ boq) {
+    private void walkPositions(Element el, List<String> ancestorPath, GaebBoQ boq, boolean itemsOnly) {
         String rNoPart = el.getAttribute("RNoPart");
         boolean hasRNoPart = rNoPart != null && !rNoPart.isBlank();
 
         List<String> childPath = ancestorPath;
 
-        if (hasRNoPart) {
+        if (hasRNoPart || (itemsOnly && "Item".equals(localName(el)))) {
             List<String> fullPath = new ArrayList<>(ancestorPath);
-            fullPath.add(rNoPart.trim());
+            if (hasRNoPart) fullPath.add(rNoPart.trim());
             childPath = fullPath;
 
-            GaebPosition position = new GaebPosition();
-            position.setNumber(String.join(".", fullPath));
-            position.setOriginalNumber(position.getNumber());
-            position.setHierarchyStage("BoQCtgy".equals(localName(el)));
-
-            // Category/title nodes (e.g. BoQCtgy) carry their label directly in a LblTx child
-            // rather than in a nested Description/OutlineText; searching descendants for
-            // OutlineText/DetailTxt on such a node would incorrectly pick up text from a
-            // nested child Item instead.
-            String lblTx = firstDirectChildText(el, "LblTx");
-            if (lblTx != null && !lblTx.isBlank()) {
-                position.setShortText(lblTx.trim());
-                if (!position.isHierarchyStage()) {
-                    position.setLongText(lblTx.trim());
-                }
-            } else {
-                NodeList outlineNodes = el.getElementsByTagNameNS("*", "OutlineText");
-                if (outlineNodes.getLength() > 0) {
-                    String t = recursiveExtractText(outlineNodes.item(0));
-                    if (!t.isBlank()) position.setShortText(t.trim());
-                }
-
-                NodeList detailTxtNodes = el.getElementsByTagNameNS("*", "DetailTxt");
-                if (detailTxtNodes.getLength() > 0) {
-                    String t = recursiveExtractText(detailTxtNodes.item(0));
-                    if (!t.isBlank()) position.setLongText(t.trim());
-                }
-                if (position.getLongText() == null && position.getShortText() != null) {
-                    position.setLongText(position.getShortText());
-                }
+            if (!itemsOnly || "Item".equals(localName(el))) {
+                boq.addPosition(readPosition(el, fullPath, itemsOnly));
             }
-
-            String qty = firstDirectChildText(el, "Qty");
-            if (qty != null) position.setQuantity(parseBigDecimal(qty));
-
-            String unit = firstDirectChildText(el, "QU");
-            if (unit != null) position.setUnit(unit);
-
-            String up = firstDirectChildText(el, "UP");
-            if (up != null) position.setUnitPrice(parseBigDecimal(up));
-
-            boq.addPosition(position);
         }
 
         NodeList children = el.getChildNodes();
         for (int i = 0; i < children.getLength(); i++) {
             Node child = children.item(i);
             if (child.getNodeType() == Node.ELEMENT_NODE) {
-                walkPositions((Element) child, childPath, boq);
+                walkPositions((Element) child, childPath, boq, itemsOnly);
             }
         }
+    }
+
+    private GaebPosition readPosition(Element el, List<String> fullPath, boolean itemsOnly) {
+        GaebPosition position = new GaebPosition();
+        position.setNumber(String.join(".", fullPath));
+        position.setOriginalNumber(position.getNumber());
+        position.setHierarchyStage("BoQCtgy".equals(localName(el)));
+        String lblTx = firstDirectChildText(el, "LblTx");
+        if (lblTx != null && !lblTx.isBlank()) {
+            position.setShortText(lblTx.trim());
+            if (!position.isHierarchyStage()) position.setLongText(lblTx.trim());
+        } else {
+            NodeList outlineNodes = el.getElementsByTagNameNS("*", "OutlineText");
+            if (outlineNodes.getLength() > 0) {
+                String t = itemsOnly ? extractRichText(outlineNodes.item(0)) : recursiveExtractText(outlineNodes.item(0));
+                if (!t.isBlank()) position.setShortText(t.trim());
+            }
+            NodeList detailTxtNodes = el.getElementsByTagNameNS("*", "DetailTxt");
+            if (detailTxtNodes.getLength() > 0) {
+                String t = itemsOnly ? extractRichText(detailTxtNodes.item(0)) : recursiveExtractText(detailTxtNodes.item(0));
+                if (!t.isBlank()) position.setLongText(t.trim());
+            }
+            if (position.getLongText() == null && position.getShortText() != null) {
+                position.setLongText(position.getShortText());
+            }
+        }
+        String qty = firstDirectChildText(el, "Qty");
+        if (qty != null) position.setQuantity(parseBigDecimal(qty, itemsOnly));
+        String unit = firstDirectChildText(el, "QU");
+        if (unit != null) position.setUnit(unit);
+        String up = firstDirectChildText(el, "UP");
+        if (up != null) position.setUnitPrice(parseBigDecimal(up, itemsOnly));
+        return position;
     }
 
     private String firstDirectChildText(Element parent, String localName) {
@@ -145,6 +150,7 @@ public class GaebXmlParser implements GaebImporter {
         if (node.getNodeType() == Node.TEXT_NODE) {
             return node.getNodeValue().trim();
         }
+
         if (node.getNodeType() == Node.ELEMENT_NODE) {
             StringBuilder sb = new StringBuilder();
             NodeList children = node.getChildNodes();
@@ -160,10 +166,46 @@ public class GaebXmlParser implements GaebImporter {
         return "";
     }
 
-    private BigDecimal parseBigDecimal(String value) {
+    private String extractRichText(Node node) {
+        StringBuilder text = new StringBuilder();
+        appendRichText(node, text, false);
+        return text.toString().strip();
+    }
+
+    private void appendRichText(Node node, StringBuilder text, boolean insideSpan) {
+        if (node.getNodeType() == Node.TEXT_NODE) {
+            if (insideSpan || !node.getNodeValue().isBlank()) text.append(node.getNodeValue());
+            return;
+        }
+        if (!(node instanceof Element element)) return;
+        String name = localName(element);
+        if ("br".equals(name)) {
+            text.append('\n');
+            return;
+        }
+        boolean paragraph = "p".equals(name);
+        if (paragraph && !text.isEmpty() && text.charAt(text.length() - 1) != '\n') text.append('\n');
+        NodeList children = node.getChildNodes();
+        for (int i = 0; i < children.getLength(); i++) {
+            appendRichText(children.item(i), text, insideSpan || "span".equals(name));
+        }
+        if (paragraph) text.append('\n');
+    }
+
+    private BigDecimal parseBigDecimal(String value, boolean strict) {
         if (value == null || value.isBlank()) {
+            if (strict) throw new IllegalArgumentException("Leerer Zahlenwert im GAEB-Item.");
             return BigDecimal.ZERO;
         }
-        return PriceNumberParser.parse(value).orElse(BigDecimal.ZERO);
+        if (strict) {
+            try {
+                return new BigDecimal(value.trim());
+            } catch (NumberFormatException ex) {
+                throw new IllegalArgumentException("Ungültiger Zahlenwert im GAEB-Item: " + value, ex);
+            }
+        }
+        return PriceNumberParser.parse(value).orElseGet(() -> {
+            return BigDecimal.ZERO;
+        });
     }
 }

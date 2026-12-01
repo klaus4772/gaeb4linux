@@ -26,8 +26,6 @@ class GaebEditorSettingsAndProjectNumberTest {
     @Autowired
     private GaebEditorSettingsService settingsService;
 
-    @Autowired
-    private ProjectNumberService projectNumberService;
 
     @Test
     void projectNumbersAreSequentialAndFollowSettings() {
@@ -59,14 +57,6 @@ class GaebEditorSettingsAndProjectNumberTest {
         assertThat(settingsService.loadOptions(SettingOptionKey.CUR))
                 .extracting("optionValue")
                 .containsExactly("CHF");
-    }
-
-    @Test
-    void previewNextProjectNumberDoesNotConsumeCounter() {
-        assertThat(projectNumberService.previewNextProjectNumber()).isEqualTo("P00001");
-        GaebDocumentEntity created = persistenceService.importDocument(
-                "<GAEB/>".getBytes(StandardCharsets.UTF_8), "first.x81", sampleProject());
-        assertThat(created.getProjectNumber()).isEqualTo("P00001");
     }
 
     private GaebProject sampleProject() {

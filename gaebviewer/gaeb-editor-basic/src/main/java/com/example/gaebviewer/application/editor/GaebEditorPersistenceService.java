@@ -1,6 +1,9 @@
 package com.example.gaebviewer.application.editor;
 
 import com.example.gaebviewer.domain.GaebBoQ;
+import com.example.gaebviewer.domain.GaebAreaData;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.example.gaebviewer.domain.GaebPosition;
 import com.example.gaebviewer.domain.GaebProject;
 import com.example.gaebviewer.domain.GaebTextComplement;
@@ -16,6 +19,11 @@ import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorTextCo
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorTextComplementRepository;
 import com.example.gaebviewer.infrastructure.editor.persistence.SettingOptionKey;
 import com.example.gaebviewer.infrastructure.gaeb.GaebXmlParser;
+import com.example.gaebviewer.application.gaeb.GaebExportService;
+import com.example.gaebviewer.application.gaeb.GaebHierarchyLevel;
+import com.example.gaebviewer.application.gaeb.GaebInfoTagReader;
+import com.example.gaebviewer.application.gaeb.GaebTextValidation;
+import com.example.gaebviewer.application.gaeb.GaebAreaValidation;
 import jakarta.persistence.EntityNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -54,6 +62,8 @@ public class GaebEditorPersistenceService {
     private final GaebEditorSettingsService settingsService;
     private final OzFormattingService ozFormattingService;
     private final GaebXmlParser gaebXmlParser;
+    private final GaebExportService gaebExportService;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     public GaebEditorPersistenceService(GaebDocumentRepository documentRepository,
                                          GaebEditorPositionRepository positionRepository,
@@ -63,7 +73,8 @@ public class GaebEditorPersistenceService {
                                          ProjectNumberService projectNumberService,
                                          GaebEditorSettingsService settingsService,
                                          OzFormattingService ozFormattingService,
-                                         GaebXmlParser gaebXmlParser) {
+                                         GaebXmlParser gaebXmlParser,
+                                         GaebExportService gaebExportService) {
         this.documentRepository = documentRepository;
         this.positionRepository = positionRepository;
         this.textComplementRepository = textComplementRepository;
@@ -73,6 +84,7 @@ public class GaebEditorPersistenceService {
         this.settingsService = settingsService;
         this.ozFormattingService = ozFormattingService;
         this.gaebXmlParser = gaebXmlParser;
+        this.gaebExportService = gaebExportService;
     }
 
     public GaebDocumentEntity importDocument(byte[] originalContent, String originalFilename, GaebProject project) {
@@ -96,7 +108,10 @@ public class GaebEditorPersistenceService {
                 project.getGaebVersion(),
                 project.getCurrencyCode(),
                 project.getName(),
-                projectNumber,
+                GaebInfoTagReader.readProjectFields(originalContent).stream()
+                        .filter(field -> "PrjID".equals(field.name()))
+                        .map(GaebInfoTagReader.ProjectField::value)
+                        .findFirst().orElse(""),
                 project.getName(),
                 null,
                 "1",
@@ -202,13 +217,35 @@ public class GaebEditorPersistenceService {
         validateOzStructure(ozLevels);
         validateConfiguredSelections(command);
 
-        byte[] emptyGaebContent = "<GAEB/>".getBytes(StandardCharsets.UTF_8);
-        Instant now = Instant.now();
+        UUID documentId = UUID.randomUUID();
         String projectNumber = projectNumberService.nextProjectNumber();
+        Map<String, String> projectTags = new LinkedHashMap<>();
+        projectTags.put("NamePrj", command.namePrj());
+        projectTags.put("LblPrj", command.lblPrj());
+        projectTags.put("BidCommPerm", "Yes");
+        projectTags.put("AlterBidPerm", "Yes");
+        Map<String, String> awardTags = new LinkedHashMap<>();
+        awardTags.put("Cat", command.cat());
+        awardTags.put("Cur", normalizeOrDefault(command.cur(), "EUR"));
+        awardTags.put("CurLbl", command.curLbl());
+        awardTags.put("BidDate", command.bidDate() == null ? null : command.bidDate().toString());
+        awardTags.put("OpenDate", command.openDate() == null ? null : command.openDate().toString());
+        awardTags.put("OpenTime", command.openTime() == null ? null : command.openTime().toString());
+        awardTags.put("EvalEnd", command.evalEnd() == null ? null : command.evalEnd().toString());
+        awardTags.put("SubmLoc", command.submLoc());
+        awardTags.put("CnstStart", command.cnstStart() == null ? null : command.cnstStart().toString());
+        awardTags.put("CnstEnd", command.cnstEnd() == null ? null : command.cnstEnd().toString());
+        awardTags.put("ContrNo", command.contrNo());
+        awardTags.put("ContrDate", command.contrDate() == null ? null : command.contrDate().toString());
+        awardTags.put("WarrDur", command.warrDur());
+        awardTags.put("WarrUnit", command.warrUnit());
+        byte[] emptyGaebContent = GaebInfoTagReader.initializeNewProject(
+                "<GAEB/>".getBytes(StandardCharsets.UTF_8), projectTags, awardTags);
+        Instant now = Instant.now();
         String boqId = normalizeOrDefault(command.boqId(), "1");
 
         GaebDocumentEntity document = new GaebDocumentEntity(
-                UUID.randomUUID(),
+                documentId,
                 projectNumber,
                 "created",
                 true,
@@ -217,7 +254,7 @@ public class GaebEditorPersistenceService {
                 null,
                 normalizeOrDefault(command.cur(), "EUR"),
                 normalizeOrDefault(command.namePrj(), projectNumber),
-                projectNumber,
+                null,
                 command.namePrj(),
                 command.lblPrj(),
                 boqId,
@@ -296,6 +333,155 @@ public class GaebEditorPersistenceService {
         ozLevelRepository.deleteAll(ozLevelRepository.findByDocumentIdOrderByLevelNoAsc(documentId));
         persistOzLevels(document, ozLevels);
         return document;
+    }
+
+    public GaebDocumentEntity updateMetadataTags(UUID documentId, Map<String, String> values) {
+        GaebDocumentEntity document = requireDocument(documentId);
+        document.setHierarchyContent(GaebInfoTagReader.updateValues(document.getHierarchyContent(), values));
+        document.setPrjId(GaebInfoTagReader.readProjectFields(document.getHierarchyContent()).stream()
+                .filter(field -> "PrjID".equals(field.name()))
+                .map(GaebInfoTagReader.ProjectField::value)
+                .findFirst().orElse(""));
+        return document;
+    }
+
+    public GaebDocumentEntity createMetadataRecord(
+            UUID documentId, String parentPath, String elementName, Map<String, String> values) {
+        GaebDocumentEntity document = requireDocument(documentId);
+        document.setHierarchyContent(GaebInfoTagReader.createRecord(
+                document.getHierarchyContent(), parentPath, elementName, values));
+        return document;
+    }
+
+    public GaebDocumentEntity updateMetadataRecord(
+            UUID documentId, String recordPath, Map<String, String> values) {
+        GaebDocumentEntity document = requireDocument(documentId);
+        document.setHierarchyContent(GaebInfoTagReader.updateRecord(
+                document.getHierarchyContent(), recordPath, values));
+        return document;
+    }
+
+    public GaebDocumentEntity deleteMetadataRecord(UUID documentId, String recordPath) {
+        GaebDocumentEntity document = requireDocument(documentId);
+        document.setHierarchyContent(GaebInfoTagReader.deleteRecord(
+                document.getHierarchyContent(), recordPath));
+        return document;
+    }
+
+    public GaebDocumentOzLevelEntity addOzLevel(
+            UUID documentId, String label, int digits, int step, String fillCharacter, boolean numeric) {
+        GaebDocumentEntity document = requireDocument(documentId);
+        if (!document.isEditable()) {
+            throw new IllegalStateException("Hierarchy levels can only be added for editable LV");
+        }
+        List<GaebDocumentOzLevelEntity> levels = loadOzLevels(documentId);
+        if (label != null) {
+            GaebTextValidation.requireHierarchyLabelCharacters(label);
+        }
+        if (digits < 1 || step < 1) {
+            throw new IllegalArgumentException("digits and step must be >= 1");
+        }
+        if (label != null && label.length() > 40) {
+            throw new IllegalArgumentException("Die Stufenbezeichnung darf höchstens 40 Zeichen enthalten.");
+        }
+        int nextLevelNo = levels.size() + 1;
+        String normalizedLabel = label == null || label.isBlank()
+                ? OzFormattingService.defaultLevelLabel(nextLevelNo)
+                : label.trim();
+        int levelNo = gaebExportService.hierarchyInsertionLevel(document.getHierarchyContent());
+        byte[] hierarchyContent = gaebExportService.addHierarchyLevel(
+                document.getHierarchyContent(), normalizedLabel, digits, numeric);
+        levels.stream().filter(level -> level.getLevelNo() >= levelNo)
+                .sorted(Comparator.comparingInt(GaebDocumentOzLevelEntity::getLevelNo).reversed())
+                .forEach(level -> {
+                    level.setLevelNo(level.getLevelNo() + 1);
+                    ozLevelRepository.saveAndFlush(level);
+                });
+        GaebDocumentOzLevelEntity entity = ozLevelRepository.save(new GaebDocumentOzLevelEntity(
+                UUID.randomUUID(), document, levelNo, normalizedLabel, digits, step, fillCharacter));
+        document.setHierarchyContent(hierarchyContent);
+        document.setHierarchyLevelCount(Math.max(document.getHierarchyLevelCount() + 1, levelNo));
+        return entity;
+    }
+
+    @Transactional(readOnly = true)
+    public List<GaebHierarchyLevel> loadHierarchyLevels(UUID documentId) {
+        return gaebExportService.readHierarchyLevels(requireDocument(documentId).getHierarchyContent());
+    }
+
+    public void updateHierarchyLevel(UUID documentId, int levelNo, String label, int digits, boolean numeric) {
+        GaebDocumentEntity document = requireEditableHierarchyDocument(documentId);
+        requireHierarchyLevel(document, levelNo);
+        for (GaebEditorPositionEntity position : loadPositions(documentId)) {
+            String number = position.getPositionNumber();
+            if (number == null || pathDepth(number) < levelNo) {
+                continue;
+            }
+            String segment = number.split("\\.")[levelNo - 1];
+            if (segment.length() > digits || (numeric && !segment.matches("[0-9]+"))) {
+                throw new IllegalArgumentException(
+                        "Die vorhandene Ordnungszahl " + number + " passt nicht zur geänderten Stufe.");
+            }
+        }
+        byte[] content = gaebExportService.updateHierarchyLevel(
+                document.getHierarchyContent(), levelNo, label, digits, numeric);
+        List<GaebDocumentOzLevelEntity> levels = loadOzLevels(documentId);
+        Optional<GaebDocumentOzLevelEntity> existing = levels.stream()
+                .filter(level -> level.getLevelNo() == levelNo)
+                .findFirst();
+        if (existing.isPresent()) {
+            existing.get().updateDefinition(label, digits);
+        } else {
+            ozLevelRepository.save(new GaebDocumentOzLevelEntity(
+                    UUID.randomUUID(), document, levelNo, label, digits, 1, "0"));
+            document.setHierarchyLevelCount(Math.max(document.getHierarchyLevelCount(), levelNo));
+        }
+        document.setHierarchyContent(content);
+    }
+
+    public void deleteHierarchyLevel(UUID documentId, int levelNo) {
+        GaebDocumentEntity document = requireEditableHierarchyDocument(documentId);
+        requireHierarchyLevel(document, levelNo);
+        boolean used = loadPositions(documentId).stream()
+                .map(GaebEditorPositionEntity::getPositionNumber)
+                .anyMatch(number -> number != null && pathDepth(number) >= levelNo);
+        if (used) {
+            throw new IllegalStateException(
+                    "Die Stufe kann nicht gelöscht werden, solange dort oder darunter Positionen oder Gruppen vorhanden sind.");
+        }
+        byte[] content = gaebExportService.deleteHierarchyLevel(document.getHierarchyContent(), levelNo);
+        List<GaebDocumentOzLevelEntity> levels = loadOzLevels(documentId);
+        Optional<GaebDocumentOzLevelEntity> removed = levels.stream()
+                .filter(level -> level.getLevelNo() == levelNo).findFirst();
+        removed.ifPresent(level -> {
+            ozLevelRepository.delete(level);
+            ozLevelRepository.flush();
+        });
+        levels.stream().filter(level -> level.getLevelNo() > levelNo)
+                .sorted(Comparator.comparingInt(GaebDocumentOzLevelEntity::getLevelNo))
+                .forEach(level -> {
+                    level.setLevelNo(level.getLevelNo() - 1);
+                    ozLevelRepository.saveAndFlush(level);
+                });
+        document.setHierarchyContent(content);
+        document.setHierarchyLevelCount(levels.stream()
+                .filter(level -> removed.isEmpty() || level != removed.get())
+                .mapToInt(GaebDocumentOzLevelEntity::getLevelNo).max().orElse(0));
+    }
+
+    private GaebDocumentEntity requireEditableHierarchyDocument(UUID documentId) {
+        GaebDocumentEntity document = requireDocument(documentId);
+        if (!document.isEditable()) {
+            throw new IllegalStateException("Hierarchiestufen können nur in einem änderbaren LV bearbeitet werden.");
+        }
+        return document;
+    }
+
+    private void requireHierarchyLevel(GaebDocumentEntity document, int levelNo) {
+        if (gaebExportService.readHierarchyLevels(document.getHierarchyContent()).stream()
+                .noneMatch(level -> level.levelNo() == levelNo)) {
+            throw new IllegalArgumentException("Die Hierarchiestufe " + levelNo + " wurde nicht gefunden.");
+        }
     }
 
     @Transactional(readOnly = true)
@@ -396,6 +582,9 @@ public class GaebEditorPersistenceService {
         if (!position.isHierarchyStage()) {
             throw new IllegalArgumentException("The selected entry is not a hierarchy stage");
         }
+        if (position.getAreaData() != null) {
+            GaebTextValidation.requireAreaLabel(text);
+        }
         position.setShortText(text);
         position.setLongText(null);
         return position;
@@ -425,6 +614,10 @@ public class GaebEditorPersistenceService {
         GaebEditorPositionEntity position = requirePosition(positionId);
         position.setInternalServiceNumber(internalServiceNumber);
         return position;
+    }
+
+    public void updateInternalServiceId(UUID positionId, UUID internalServiceId) {
+        requirePosition(positionId).setInternalServiceId(internalServiceId);
     }
 
     public GaebEditorPositionEntity renumberPosition(UUID positionId, String newPositionNumber) {
@@ -505,6 +698,9 @@ public class GaebEditorPersistenceService {
     public GaebEditorPositionEntity copyPosition(UUID positionId, String newPositionNumber) {
         GaebEditorPositionEntity source = requirePosition(positionId);
         requireEditable(source);
+        if (source.getAreaData() != null) {
+            throw new IllegalStateException("Bereiche mit Bereichsangaben können nicht kopiert werden.");
+        }
         requireNonEmptyOz(newPositionNumber);
         int nextSortOrder = openInsertionSlotAfter(source);
 
@@ -525,6 +721,7 @@ public class GaebEditorPersistenceService {
         copy.setCopiedFromPositionId(source.getId());
         copy.setInternalUnit(source.getInternalUnit());
         copy.setInternalServiceNumber(source.getInternalServiceNumber());
+        copy.setInternalServiceId(source.getInternalServiceId());
         copy.setHierarchyStage(source.isHierarchyStage());
         if (source.isHierarchyStage()) {
             copy.setLongText(null);
@@ -616,6 +813,7 @@ public class GaebEditorPersistenceService {
         if (!document.isEditable()) {
             throw new IllegalStateException("Hierarchy stages can only be created for editable LV");
         }
+
         GaebEditorPositionEntity reference = referencePositionId == null
                 ? null
                 : loadPosition(referencePositionId).orElseThrow(() ->
@@ -632,6 +830,11 @@ public class GaebEditorPersistenceService {
         for (HierarchyStageCreateCommand command : orderedCommands) {
             String number = command.positionNumber() == null ? "" : command.positionNumber().trim();
             requireNonEmptyOz(number);
+            if (pathDepth(number) > ozLevelRepository.findByDocumentIdOrderByLevelNoAsc(documentId).size()
+                    && loadHierarchyLevels(documentId).stream()
+                    .noneMatch(level -> level.levelNo() == pathDepth(number))) {
+                throw new IllegalArgumentException("Hierarchy level does not exist for " + number);
+            }
             if (loadPositions(documentId).stream()
                     .anyMatch(existing -> existing.getBoqIndex() == boqIndex
                             && number.equals(existing.getPositionNumber()))) {
@@ -666,6 +869,104 @@ public class GaebEditorPersistenceService {
             result.add(positionRepository.save(created));
         }
         return result;
+    }
+
+    public GaebAreaData areaData(GaebEditorPositionEntity position) {
+        if (position.getAreaData() == null) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(position.getAreaData(), GaebAreaData.class);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Bereichsdaten können nicht gelesen werden.", e);
+        }
+    }
+
+    public void removeAreaDiscount(UUID documentId, UUID positionId) {
+        GaebEditorPositionEntity position = requirePosition(positionId);
+        if (!position.getDocument().getId().equals(documentId)) {
+            throw new IllegalArgumentException("Der Bereich gehört nicht zu diesem LV.");
+        }
+        requireEditable(position);
+        GaebAreaData data = areaData(position);
+        if (data == null || data.discountPercent() == null) {
+            throw new IllegalArgumentException("Dieser Bereich hat keinen Nachlass.");
+        }
+        try {
+            position.setAreaData(objectMapper.writeValueAsString(new GaebAreaData(data.changeOrderNumber(),
+                    data.changeOrderStatus(), data.alternativeGroup(), data.alternativeSerial(), data.accepted(), null)));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Bereichsdaten können nicht gespeichert werden.", e);
+        }
+    }
+
+    public Map<Integer, java.util.Set<Integer>> usedAlternativeNumbers(UUID documentId) {
+        GaebDocumentEntity document = requireDocument(documentId);
+        List<GaebEditorPositionEntity> positions = loadPositions(documentId);
+        java.util.Set<String> originalNumbers = positions.stream()
+                .map(GaebEditorPositionEntity::getOriginalPositionNumber)
+                .filter(Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        Map<Integer, java.util.Set<Integer>> used =
+                gaebExportService.readAlternativeNumbers(document.getHierarchyContent(), originalNumbers);
+        for (GaebEditorPositionEntity position : positions) {
+            GaebAreaData data = areaData(position);
+            if (data != null && data.alternativeGroup() != null && data.alternativeSerial() != null) {
+                used.computeIfAbsent(data.alternativeGroup(), key -> new java.util.HashSet<>())
+                        .add(data.alternativeSerial());
+            }
+        }
+        return used;
+    }
+
+    public GaebEditorPositionEntity createArea(UUID documentId, UUID parentId, AreaCreateCommand command) {
+        GaebDocumentEntity document = requireEditableHierarchyDocument(documentId);
+        GaebEditorPositionEntity parent = parentId == null ? null : requirePosition(parentId);
+        if (parent != null && (!parent.getDocument().getId().equals(documentId) || !parent.isHierarchyStage()
+                || parent.isDeleted())) {
+            throw new IllegalArgumentException("Bitte einen vorhandenen übergeordneten Bereich auswählen.");
+        }
+        int depth = parent == null ? 1 : pathDepth(parent.getPositionNumber()) + 1;
+        GaebHierarchyLevel level = loadHierarchyLevels(documentId).stream()
+                .filter(item -> item.levelNo() == depth).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Für diese Hierarchiestufe ist keine Stufe angelegt."));
+        String number = command.number() == null ? "" : command.number().trim();
+        GaebTextValidation.requireAreaLabel(command.label());
+        if (number.isEmpty() || number.length() > level.length()
+                || !(level.numeric() ? number.matches("[0-9]+") : number.matches("[a-zA-Z0-9]+"))) {
+            throw new IllegalArgumentException("Die OZ muss zur Stellenanzahl und OZ-Art der Stufe passen.");
+        }
+        String parentNumber = parent == null ? null : parent.getPositionNumber();
+        for (GaebEditorPositionEntity existing : loadPositions(documentId)) {
+            String existingNumber = existing.getPositionNumber();
+            if (existingNumber == null || !Objects.equals(parentNumber(existingNumber), parentNumber)
+                    || (parent != null && existing.getBoqIndex() != parent.getBoqIndex())) {
+                continue;
+            }
+            String segment = existingNumber.substring(existingNumber.lastIndexOf('.') + 1);
+            boolean equal = level.numeric() && segment.matches("[0-9]+")
+                    ? new java.math.BigInteger(segment).equals(new java.math.BigInteger(number))
+                    : segment.equals(number);
+            if (equal) {
+                throw new IllegalArgumentException("Diese Ordnungszahl ist in diesem Bereich bereits vergeben.");
+            }
+        }
+        GaebAreaData data = command.data();
+        GaebAreaValidation.requireValidData(data);
+        if (data.alternativeGroup() != null) {
+            if (usedAlternativeNumbers(documentId).getOrDefault(data.alternativeGroup(), java.util.Set.of())
+                    .contains(data.alternativeSerial())) {
+                throw new IllegalArgumentException("Diese Kombination aus Grund- und Seriennummer ist bereits vergeben.");
+            }
+        }
+        String fullNumber = parentNumber == null ? number : parentNumber + "." + number;
+        GaebEditorPositionEntity created = createHierarchyStages(documentId, parentId,
+                List.of(new HierarchyStageCreateCommand(fullNumber, command.label()))).get(0);
+        try {
+            created.setAreaData(objectMapper.writeValueAsString(data));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Bereichsdaten können nicht gespeichert werden.", e);
+        }
+        return created;
     }
 
     public GaebEditorPositionEntity insertEmptyPositionAfter(UUID positionId, String positionNumber) {
@@ -851,7 +1152,7 @@ public class GaebEditorPersistenceService {
                     .orElse(1));
             levels.add(new NewLvOzLevelCommand(
                     level + 1,
-                    "Stufe " + (level + 1),
+                    OzFormattingService.defaultLevelLabel(level + 1),
                     digits,
                     1,
                     "0"));

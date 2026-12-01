@@ -48,7 +48,10 @@ public class GaebEditorPositionEntity {
     @Column(name = "hierarchy_stage")
     private Boolean hierarchyStage;
 
-    @Column(name = "short_text")
+    @Column(name = "area_data", length = 4000)
+    private String areaData;
+
+    @Column(name = "short_text", length = 100000)
     private String shortText;
 
     @Column(name = "long_text")
@@ -66,7 +69,10 @@ public class GaebEditorPositionEntity {
     @Column(name = "internal_service_number", length = 50)
     private String internalServiceNumber;
 
-    @Column(name = "unit_price")
+    @Column(name = "internal_service_id")
+    private UUID internalServiceId;
+
+    @Column(name = "unit_price", precision = 18, scale = 4)
     private BigDecimal unitPrice;
 
     @Column(name = "deleted", nullable = false)
@@ -182,6 +188,14 @@ public class GaebEditorPositionEntity {
         this.hierarchyStage = hierarchyStage;
     }
 
+    public String getAreaData() {
+        return areaData;
+    }
+
+    public void setAreaData(String areaData) {
+        this.areaData = areaData;
+    }
+
     public String getShortText() {
         return shortText;
     }
@@ -229,6 +243,9 @@ public class GaebEditorPositionEntity {
     public void setInternalServiceNumber(String internalServiceNumber) {
         this.internalServiceNumber = internalServiceNumber;
     }
+
+    public UUID getInternalServiceId() { return internalServiceId; }
+    public void setInternalServiceId(UUID internalServiceId) { this.internalServiceId = internalServiceId; }
 
     public BigDecimal getUnitPrice() {
         return unitPrice;

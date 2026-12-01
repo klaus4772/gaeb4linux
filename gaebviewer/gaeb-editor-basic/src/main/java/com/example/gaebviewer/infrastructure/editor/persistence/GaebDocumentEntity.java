@@ -126,6 +126,9 @@ public class GaebDocumentEntity {
     @Column(name = "original_content", length = 100_000_000, nullable = false)
     private byte[] originalContent;
 
+    @Column(name = "hierarchy_content", length = 100_000_000)
+    private byte[] hierarchyContent;
+
     @Column(name = "original_checksum_sha256", length = 64, nullable = false)
     private String originalChecksumSha256;
 
@@ -312,6 +315,10 @@ public class GaebDocumentEntity {
         return prjId;
     }
 
+    public void setPrjId(String prjId) {
+        this.prjId = prjId;
+    }
+
     public String getNamePrj() {
         return namePrj;
     }
@@ -404,8 +411,20 @@ public class GaebDocumentEntity {
         return hierarchyLevelCount;
     }
 
+    public void setHierarchyLevelCount(int hierarchyLevelCount) {
+        this.hierarchyLevelCount = hierarchyLevelCount;
+    }
+
     public byte[] getOriginalContent() {
         return originalContent;
+    }
+
+    public byte[] getHierarchyContent() {
+        return hierarchyContent == null ? originalContent : hierarchyContent;
+    }
+
+    public void setHierarchyContent(byte[] hierarchyContent) {
+        this.hierarchyContent = hierarchyContent;
     }
 
     public String getOriginalChecksumSha256() {

@@ -1,6 +1,7 @@
 package com.example.gaebviewer.application.gaeb;
 
 import com.example.gaebviewer.domain.GaebPosition;
+import com.example.gaebviewer.domain.GaebAreaData;
 import com.example.gaebviewer.domain.GaebTextComplement;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,9 +39,274 @@ public class GaebExportService {
     private static final Logger LOGGER = LoggerFactory.getLogger(GaebExportService.class);
 
     private final GaebFormatConverter formatConverter;
+    private final GaebXmlSchemaValidator schemaValidator = new GaebXmlSchemaValidator();
 
     public GaebExportService(GaebFormatConverter formatConverter) {
         this.formatConverter = formatConverter;
+    }
+
+    public void validateSchema(byte[] xml, GaebSchemaVersion expectedVersion) {
+        schemaValidator.validate(xml, expectedVersion);
+    }
+
+    public Map<Integer, java.util.Set<Integer>> readAlternativeNumbers(byte[] xml, java.util.Set<String> activeNumbers) {
+        Document doc = parseHierarchyDocument(xml);
+        Map<String, Element> elements = new LinkedHashMap<>();
+        collectPositionElements(doc.getDocumentElement(), new ArrayList<>(), elements);
+        Map<Integer, java.util.Set<Integer>> result = new LinkedHashMap<>();
+        for (var entry : elements.entrySet()) {
+            if (!activeNumbers.contains(entry.getKey())) {
+                continue;
+            }
+            Element group = childElement(entry.getValue(), "ALNBGroupNo");
+            Element serial = childElement(entry.getValue(), "ALNBSerNo");
+            if (group == null && serial == null) {
+                group = childElement(entry.getValue(), "ALNGroupNo");
+                serial = childElement(entry.getValue(), "ALNSerNo");
+            }
+            if (group != null && serial != null) {
+                try {
+                    result.computeIfAbsent(Integer.parseInt(group.getTextContent().trim()), key -> new HashSet<>())
+                            .add(Integer.parseInt(serial.getTextContent().trim()));
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException("Ungültige Alternativnummer in OZ " + entry.getKey(), e);
+                }
+            }
+        }
+        return result;
+    }
+
+    public void validateAreaExport(List<GaebPosition> positions, GaebSchemaVersion format) {
+        for (GaebPosition position : positions) {
+            GaebAreaData area = position.getAreaData();
+            if (area == null) {
+                continue;
+            }
+            validateAreaValues(position);
+            areaTotal(positions, position);
+            if (area.discountPercent() != null) {
+                throw new IllegalArgumentException("Bereich " + position.getNumber()
+                        + ": Das Zielformat " + format + " unterstützt keinen Bereichsnachlass.");
+            }
+            if (format == GaebSchemaVersion.DA83 || format == GaebSchemaVersion.DA84
+                    || (format == GaebSchemaVersion.DA85
+                    && (area.changeOrderNumber() > 0 || area.alternativeGroup() != null))) {
+                throw new IllegalArgumentException("Bereich " + position.getNumber()
+                        + ": Die Bereichsangaben werden im Zielformat " + format + " nicht vollständig unterstützt.");
+            }
+        }
+    }
+
+    private void validateAreaValues(GaebPosition position) {
+        GaebAreaValidation.requireValidData(position.getAreaData());
+        GaebTextValidation.requireAreaLabel(position.getShortText());
+        if (!position.isHierarchyStage() || position.getNumber() == null
+                || !lastSegment(position.getNumber()).matches("[_a-zA-Z0-9]{1,14}")) {
+            throw new IllegalArgumentException("Ungültige Ordnungszahl für einen Bereich.");
+        }
+    }
+
+    public List<GaebHierarchyLevel> readHierarchyLevels(byte[] xml) {
+        Document doc = parseHierarchyDocument(xml);
+        Element info = hierarchyInfo(doc);
+        if (info == null) {
+            return List.of();
+        }
+        List<GaebHierarchyLevel> levels = new ArrayList<>();
+        int levelNo = 0;
+        for (Element breakdown : breakdowns(info)) {
+            String type = requiredChildText(breakdown, "Type");
+            if ("Index".equals(type)) {
+                continue;
+            }
+            levelNo++;
+            if ("BoQLevel".equals(type)) {
+                Element label = childElement(breakdown, "LblBoQBkdn");
+                String num = requiredChildText(breakdown, "Num");
+                if (!"Yes".equals(num) && !"No".equals(num)) {
+                    throw new IllegalArgumentException("Ungültiger Num-Wert in Stufe " + levelNo + ": " + num);
+                }
+                levels.add(new GaebHierarchyLevel(levelNo, label == null ? "" : label.getTextContent(),
+                        Integer.parseInt(requiredChildText(breakdown, "Length")), "Yes".equals(num)));
+            }
+        }
+        return levels;
+    }
+
+    public int hierarchyInsertionLevel(byte[] xml) {
+        Element info = hierarchyInfo(parseHierarchyDocument(xml));
+        int levelNo = 1;
+        if (info != null) {
+            for (Element breakdown : breakdowns(info)) {
+                String type = requiredChildText(breakdown, "Type");
+                if ("Item".equals(type) || "Index".equals(type)) {
+                    break;
+                }
+                levelNo++;
+            }
+        }
+        return levelNo;
+    }
+
+    public byte[] updateHierarchyLevel(byte[] xml, int levelNo, String label, int length, boolean numeric) {
+        validateHierarchyLevel(label, length);
+        Document doc = parseHierarchyDocument(xml);
+        Element breakdown = hierarchyLevelElement(doc, levelNo);
+        Element labelElement = childElement(breakdown, "LblBoQBkdn");
+        if (labelElement == null) {
+            labelElement = doc.createElementNS(namespaceUri(breakdown), "LblBoQBkdn");
+            breakdown.insertBefore(labelElement, childElement(breakdown, "Length"));
+        }
+        labelElement.setTextContent(label);
+        Element lengthElement = childElement(breakdown, "Length");
+        Element numElement = childElement(breakdown, "Num");
+        if (lengthElement == null || numElement == null) {
+            throw new IllegalArgumentException("Die Stufendefinition ist unvollständig.");
+        }
+        lengthElement.setTextContent(Integer.toString(length));
+        numElement.setTextContent(numeric ? "Yes" : "No");
+        return serializeHierarchyDocument(doc, xml);
+    }
+
+    public byte[] deleteHierarchyLevel(byte[] xml, int levelNo) {
+        Document doc = parseHierarchyDocument(xml);
+        Element breakdown = hierarchyLevelElement(doc, levelNo);
+        breakdown.getParentNode().removeChild(breakdown);
+        return serializeHierarchyDocument(doc, xml);
+    }
+
+    private Document parseHierarchyDocument(byte[] xml) {
+        try {
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            factory.setNamespaceAware(true);
+            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            return factory.newDocumentBuilder().parse(new ByteArrayInputStream(xml));
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Das GAEB-Dokument konnte nicht gelesen werden.", e);
+        }
+    }
+
+    private Element hierarchyInfo(Document doc) {
+        NodeList boqs = doc.getElementsByTagNameNS("*", "BoQ");
+        if (boqs.getLength() > 1) {
+            throw new IllegalArgumentException("Stufen mehrerer Leistungsverzeichnisse werden nicht unterstützt.");
+        }
+        return boqs.getLength() == 0 ? null : childElement((Element) boqs.item(0), "BoQInfo");
+    }
+
+    private List<Element> breakdowns(Element info) {
+        List<Element> result = new ArrayList<>();
+        NodeList children = info.getChildNodes();
+        for (int i = 0; i < children.getLength(); i++) {
+            if (children.item(i) instanceof Element child && "BoQBkdn".equals(localName(child))) {
+                result.add(child);
+            }
+        }
+        return result;
+    }
+
+    private String requiredChildText(Element parent, String name) {
+        Element child = childElement(parent, name);
+        if (child == null) {
+            throw new IllegalArgumentException("Die Stufendefinition enthält kein " + name + ".");
+        }
+        return child.getTextContent().trim();
+    }
+
+    private Element hierarchyLevelElement(Document doc, int levelNo) {
+        Element info = hierarchyInfo(doc);
+        int index = 0;
+        if (info != null) {
+            for (Element breakdown : breakdowns(info)) {
+                String type = requiredChildText(breakdown, "Type");
+                if (!"Index".equals(type) && ++index == levelNo && "BoQLevel".equals(type)) {
+                    return breakdown;
+                }
+            }
+        }
+        throw new IllegalArgumentException("Die Hierarchiestufe " + levelNo + " wurde nicht gefunden.");
+    }
+
+    private byte[] serializeHierarchyDocument(Document doc, byte[] original) {
+        try {
+            return serializeDocument(doc, original);
+        } catch (Exception e) {
+            throw new IllegalStateException("Die Stufendefinition konnte nicht gespeichert werden.", e);
+        }
+    }
+
+    private void validateHierarchyLevel(String label, int length) {
+        GaebTextValidation.requireHierarchyLabelCharacters(label);
+        if (label == null || label.isBlank() || label.length() > 40
+                || label.indexOf('\n') >= 0 || label.indexOf('\r') >= 0 || label.indexOf('\t') >= 0) {
+            throw new IllegalArgumentException("Die Stufenbezeichnung muss 1 bis 40 Zeichen ohne Zeilenumbrüche enthalten.");
+        }
+        if (length < 1 || length > 14) {
+            throw new IllegalArgumentException("Die Stellenanzahl muss zwischen 1 und 14 liegen.");
+        }
+    }
+
+    /**
+     * Adds one breakdown definition without modifying the original byte array or any positions.
+     */
+    public byte[] addHierarchyLevel(byte[] xml, String label, int length, boolean numeric) {
+        validateHierarchyLevel(label, length);
+        try {
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            factory.setNamespaceAware(true);
+            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            Document doc = factory.newDocumentBuilder().parse(new ByteArrayInputStream(xml));
+            NodeList boqs = doc.getElementsByTagNameNS("*", "BoQ");
+            if (boqs.getLength() > 1) {
+                throw new IllegalArgumentException("Das Anlegen einer Stufe für mehrere Leistungsverzeichnisse wird nicht unterstützt.");
+            }
+            if (boqs.getLength() == 0) {
+                ensureBoQBody(doc);
+                boqs = doc.getElementsByTagNameNS("*", "BoQ");
+            }
+            Element boq = (Element) boqs.item(0);
+            Element info = childElement(boq, "BoQInfo");
+            if (info == null) {
+                info = doc.createElementNS(namespaceUri(boq), "BoQInfo");
+                boq.insertBefore(info, childElement(boq, "BoQBody"));
+            }
+            int count = 0;
+            Node insertionPoint = null;
+            NodeList children = info.getChildNodes();
+            for (int i = 0; i < children.getLength(); i++) {
+                if (children.item(i) instanceof Element child) {
+                    if ("BoQBkdn".equals(localName(child))) {
+                        count++;
+                        Element type = childElement(child, "Type");
+                        if (insertionPoint == null && type != null
+                                && ("Item".equals(type.getTextContent().trim())
+                                || "Index".equals(type.getTextContent().trim()))) {
+                            insertionPoint = child;
+                        }
+                    } else if (insertionPoint == null && switch (localName(child)) {
+                        case "NoUPComps", "LblTime", "CtlgAssign", "Totals", "Ctlg", "CostType",
+                                "QtyDetermInfo" -> true;
+                        default -> false;
+                    }) {
+                        insertionPoint = child;
+                    }
+                }
+            }
+            if (count >= 7) {
+                throw new IllegalArgumentException("Maximal 7 BoQBkdn-Einträge sind zulässig.");
+            }
+            Element breakdown = doc.createElementNS(namespaceUri(info), "BoQBkdn");
+            appendTextElement(breakdown, "Type", "BoQLevel");
+            appendTextElement(breakdown, "LblBoQBkdn", label);
+            appendTextElement(breakdown, "Length", Integer.toString(length));
+            appendTextElement(breakdown, "Num", numeric ? "Yes" : "No");
+            info.insertBefore(breakdown, insertionPoint);
+            return serializeDocument(doc, xml);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("Die Hierarchiestufe konnte nicht im GAEB-Dokument angelegt werden.", e);
+        }
     }
 
     /**
@@ -82,6 +348,16 @@ public class GaebExportService {
      * positions to the original document while preserving its unrelated GAEB metadata.
      */
     public byte[] exportCurrentState(byte[] originalXml, List<GaebPosition> positions) {
+        for (GaebPosition position : positions) {
+            if (position.getAreaData() != null) {
+                validateAreaValues(position);
+                areaTotal(positions, position);
+                if (position.getAreaData().discountPercent() != null) {
+                    throw new IllegalArgumentException("Bereich " + position.getNumber()
+                            + ": GAEB unterstützt keinen Bereichsnachlass.");
+                }
+            }
+        }
         try {
             DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
             dbf.setNamespaceAware(true);
@@ -148,12 +424,37 @@ public class GaebExportService {
                         target.appendChild(entry.getValue().element());
                     });
 
+            for (GaebPosition area : positions) {
+                if (area.getAreaData() == null) {
+                    continue;
+                }
+                BigDecimal total = areaTotal(positions, area);
+                Element category = currentElements.get(area.getNumber()).element();
+                Element totals = getOrAppend(category, "Totals");
+                setDirectChildText(totals, "Total", total.toPlainString());
+            }
             return serializeDocument(doc, originalXml);
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
             throw new RuntimeException("GAEB XML export failed", e);
         }
+    }
+
+    private BigDecimal areaTotal(List<GaebPosition> positions, GaebPosition area) {
+        BigDecimal total = positions.stream()
+                .filter(position -> !position.isHierarchyStage())
+                .filter(position -> position.getNumber() != null
+                        && position.getNumber().startsWith(area.getNumber() + "."))
+                .map(GaebPosition::getTotalPrice)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(2, java.math.RoundingMode.HALF_UP);
+        BigDecimal normalized = total.stripTrailingZeros();
+        if (normalized.precision() + Math.max(0, -normalized.scale()) > 13) {
+            throw new IllegalArgumentException("Bereich " + area.getNumber()
+                    + ": Die Summe überschreitet die im GAEB-Schema zulässigen 13 Stellen.");
+        }
+        return total;
     }
 
     private void collectPositionElements(Element element,
@@ -223,8 +524,23 @@ public class GaebExportService {
 
     private Element createHierarchyStage(Document doc, GaebPosition position) {
         Element category = doc.createElementNS(namespaceUri(doc.getDocumentElement()), "BoQCtgy");
+        if (position.getAreaData() != null) {
+            category.setAttribute("ID", "AREA" + UUID.randomUUID().toString().replace("-", "").toUpperCase());
+        }
         category.setAttribute("RNoPart", lastSegment(position.getNumber()));
         setRichText(category, "LblTx", position.getShortText());
+        GaebAreaData data = position.getAreaData();
+        if (data != null) {
+            if (data.changeOrderNumber() > 0) {
+                appendTextElement(category, "CONo", Integer.toString(data.changeOrderNumber()));
+                appendTextElement(category, "COStatus", data.changeOrderStatus());
+            }
+            if (data.alternativeGroup() != null) {
+                appendTextElement(category, "ALNBGroupNo", data.alternativeGroup().toString());
+                appendTextElement(category, "ALNBSerNo", data.alternativeSerial().toString());
+                appendTextElement(category, "Accepted", data.accepted() ? "AltAccept" : "BasReject");
+            }
+        }
         return category;
     }
 
@@ -250,7 +566,11 @@ public class GaebExportService {
                 parent = category;
             }
             if ("BoQCtgy".equals(localName(parent))) {
-                Element boqBody = getOrAppend(parent, "BoQBody");
+                Element boqBody = childElement(parent, "BoQBody");
+                if (boqBody == null) {
+                    boqBody = doc.createElementNS(namespaceUri(parent), "BoQBody");
+                    parent.insertBefore(boqBody, childElement(parent, "Totals"));
+                }
                 return "Item".equals(localName(child)) ? getOrAppend(boqBody, "Itemlist") : boqBody;
             }
             if ("Item".equals(localName(parent))) {
@@ -381,9 +701,17 @@ public class GaebExportService {
         while (text.hasChildNodes()) {
             text.removeChild(text.getFirstChild());
         }
-        Element paragraph = appendElement(text, "p");
-        Element span = appendElement(paragraph, "span");
-        span.setTextContent(value == null ? "" : value);
+        String normalized = value == null ? "" : value.replace("\r\n", "\n").replace('\r', '\n');
+        for (String paragraphText : normalized.split("\\n\\n", -1)) {
+            Element paragraph = appendElement(text, "p");
+            String[] lines = paragraphText.split("\\n", -1);
+            for (int i = 0; i < lines.length; i++) {
+                if (i > 0) {
+                    appendElement(paragraph, "br");
+                }
+                appendTextElement(paragraph, "span", lines[i]);
+            }
+        }
     }
 
     private String localName(Element element) {

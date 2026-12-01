@@ -8,6 +8,11 @@ import com.example.gaebviewer.infrastructure.editor.persistence.GaebAllowedUnitE
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebAllowedUnitRepository;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebInternalServiceEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebInternalServiceRepository;
+import com.example.gaebviewer.infrastructure.editor.persistence.GaebInternalBoqEntity;
+import com.example.gaebviewer.infrastructure.editor.persistence.GaebInternalBoqRepository;
+import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorPositionRepository;
+import com.example.gaebviewer.infrastructure.gaeb.GaebXmlParser;
+import com.example.gaebviewer.domain.GaebPosition;
 import com.example.gaebviewer.infrastructure.editor.persistence.SettingOptionKey;
 import jakarta.persistence.EntityNotFoundException;
 import org.springframework.stereotype.Service;
@@ -15,6 +20,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.UUID;
+import java.io.InputStream;
+import java.math.BigDecimal;
 
 @Service
 @Transactional
@@ -24,15 +31,24 @@ public class GaebEditorSettingsService {
     private final GaebEditorSettingOptionRepository optionRepository;
     private final GaebAllowedUnitRepository allowedUnitRepository;
     private final GaebInternalServiceRepository internalServiceRepository;
+    private final GaebInternalBoqRepository internalBoqRepository;
+    private final GaebXmlParser gaebXmlParser;
+    private final GaebEditorPositionRepository positionRepository;
 
     public GaebEditorSettingsService(GaebEditorSettingsRepository settingsRepository,
                                      GaebEditorSettingOptionRepository optionRepository,
                                      GaebAllowedUnitRepository allowedUnitRepository,
-                                     GaebInternalServiceRepository internalServiceRepository) {
+                                     GaebInternalServiceRepository internalServiceRepository,
+                                     GaebInternalBoqRepository internalBoqRepository,
+                                     GaebXmlParser gaebXmlParser,
+                                     GaebEditorPositionRepository positionRepository) {
         this.settingsRepository = settingsRepository;
         this.optionRepository = optionRepository;
         this.allowedUnitRepository = allowedUnitRepository;
         this.internalServiceRepository = internalServiceRepository;
+        this.internalBoqRepository = internalBoqRepository;
+        this.gaebXmlParser = gaebXmlParser;
+        this.positionRepository = positionRepository;
     }
 
     @Transactional(readOnly = true)
@@ -107,29 +123,99 @@ public class GaebEditorSettingsService {
         allowedUnitRepository.deleteById(unitId);
     }
 
-    @Transactional(readOnly = true)
     public List<GaebInternalServiceEntity> loadInternalServices() {
-        return internalServiceRepository.findAllByOrderByServiceNumberAsc();
+        migrateLegacyServices();
+        return internalBoqRepository.findFirstByMasterTrue()
+                .map(boq -> internalServiceRepository.findByBoqIdOrderByServiceNumberAsc(boq.getId()))
+                .orElseGet(List::of);
     }
 
     public GaebInternalServiceEntity addInternalService(String serviceNumber, String shortText, String longText) {
+        migrateLegacyServices();
+        GaebInternalBoqEntity boq = internalBoqRepository.findFirstByMasterTrue()
+                .orElseGet(() -> internalBoqRepository.save(
+                        new GaebInternalBoqEntity(UUID.randomUUID(), "Interne Leistungen", true)));
+        return addInternalService(boq.getId(), serviceNumber, shortText, longText, null, null, null);
+    }
+
+    public List<GaebInternalBoqEntity> loadInternalBoqs() {
+        migrateLegacyServices();
+        return internalBoqRepository.findAllByOrderByNameAsc();
+    }
+
+    public GaebInternalBoqEntity addInternalBoq(String name) {
+        migrateLegacyServices();
+        return internalBoqRepository.save(new GaebInternalBoqEntity(UUID.randomUUID(),
+                normalizeRequiredValue(name, "LV-Bezeichnung", 255), false));
+    }
+
+    public void renameInternalBoq(UUID id, String name) {
+        requireInternalBoq(id).setName(normalizeRequiredValue(name, "LV-Bezeichnung", 255));
+    }
+
+    public void setMasterInternalBoq(UUID id) {
+        GaebInternalBoqEntity target = requireInternalBoq(id);
+        internalBoqRepository.findAll().forEach(boq -> boq.setMaster(boq.getId().equals(target.getId())));
+    }
+
+    public void deleteInternalBoq(UUID id) {
+        GaebInternalBoqEntity boq = requireInternalBoq(id);
+        internalServiceRepository.deleteAll(internalServiceRepository.findByBoqIdOrderByServiceNumberAsc(id));
+        internalBoqRepository.delete(boq);
+    }
+
+    public List<GaebInternalServiceEntity> loadInternalServices(UUID boqId) {
+        requireInternalBoq(boqId);
+        return internalServiceRepository.findByBoqIdOrderByServiceNumberAsc(boqId);
+    }
+
+    public GaebInternalServiceEntity findInternalServiceByNumber(String number) {
+        if (number == null) return null;
+        return internalServiceRepository.findByServiceNumber(number).orElse(null);
+    }
+
+    public GaebInternalServiceEntity findInternalService(UUID id) {
+        return id == null ? null : internalServiceRepository.findById(id).orElse(null);
+    }
+
+    public GaebInternalServiceEntity addInternalService(UUID boqId, String serviceNumber, String shortText,
+                                                        String longText, String unit, BigDecimal quantity, BigDecimal price) {
+        requireInternalBoq(boqId);
+        if (serviceNumber == null || serviceNumber.isBlank()) {
+            serviceNumber = nextServiceNumber();
+        }
         String normalizedNumber = normalizeRequiredValue(serviceNumber, "Internal service number", 50);
-        String normalizedShortText = normalizeRequiredValue(shortText, "Internal service short text", 255);
-        String normalizedLongText = normalizeRequiredValue(longText, "Internal service long text", 4000);
+        String normalizedShortText = normalizeOptionalText(shortText, "Kurztext", 100000);
+        String normalizedLongText = normalizeOptionalText(longText, "Langtext", 100000);
+        validateInternalValues(unit, quantity, price);
         if (internalServiceRepository.existsByServiceNumber(normalizedNumber)) {
             throw new IllegalArgumentException("Internal service number already exists: " + normalizedNumber);
         }
-        return internalServiceRepository.save(new GaebInternalServiceEntity(
-                UUID.randomUUID(), normalizedNumber, normalizedShortText, normalizedLongText));
+        GaebInternalServiceEntity entity = new GaebInternalServiceEntity(
+                UUID.randomUUID(), normalizedNumber, normalizedShortText, normalizedLongText);
+        entity.setBoqId(boqId);
+        entity.setUnit(unit == null ? null : unit.trim());
+        entity.setQuantity(quantity);
+        entity.setUnitPrice(price);
+        return internalServiceRepository.save(entity);
     }
 
     public GaebInternalServiceEntity updateInternalService(
             UUID serviceId, String serviceNumber, String shortText, String longText) {
         GaebInternalServiceEntity existing = internalServiceRepository.findById(serviceId)
                 .orElseThrow(() -> new EntityNotFoundException("No internal service found for id " + serviceId));
+        return updateInternalService(serviceId, serviceNumber, shortText, longText,
+                existing.getUnit(), existing.getQuantity(), existing.getUnitPrice());
+    }
+
+    public GaebInternalServiceEntity updateInternalService(UUID serviceId, String serviceNumber, String shortText,
+                                                            String longText, String unit, BigDecimal quantity, BigDecimal price) {
+        GaebInternalServiceEntity existing = internalServiceRepository.findById(serviceId)
+                .orElseThrow(() -> new EntityNotFoundException("No internal service found for id " + serviceId));
         String normalizedNumber = normalizeRequiredValue(serviceNumber, "Internal service number", 50);
-        String normalizedShortText = normalizeRequiredValue(shortText, "Internal service short text", 255);
-        String normalizedLongText = normalizeRequiredValue(longText, "Internal service long text", 4000);
+        String normalizedShortText = normalizeOptionalText(shortText, "Kurztext", 100000);
+        String normalizedLongText = normalizeOptionalText(longText, "Langtext", 100000);
+        validateInternalValues(unit, quantity, price);
         if (!existing.getServiceNumber().equals(normalizedNumber)
                 && internalServiceRepository.existsByServiceNumber(normalizedNumber)) {
             throw new IllegalArgumentException("Internal service number already exists: " + normalizedNumber);
@@ -137,7 +223,75 @@ public class GaebEditorSettingsService {
         existing.setServiceNumber(normalizedNumber);
         existing.setShortText(normalizedShortText);
         existing.setLongText(normalizedLongText);
+        existing.setUnit(unit == null ? null : unit.trim());
+        existing.setQuantity(quantity);
+        existing.setUnitPrice(price);
         return existing;
+    }
+
+    public int importInternalBoqItems(UUID boqId, InputStream input) {
+        requireInternalBoq(boqId);
+        List<GaebPosition> positions = gaebXmlParser.parseItems(input).getBoqs().stream()
+                .flatMap(boq -> boq.getPositions().stream()).toList();
+        if (positions.isEmpty()) {
+            throw new IllegalArgumentException("Die GAEB-Datei enthält keine Positionen (Item).");
+        }
+        var usedNumbers = new java.util.HashSet<>(internalServiceRepository.findAllByOrderByServiceNumberAsc().stream()
+                .map(GaebInternalServiceEntity::getServiceNumber).toList());
+        long next = 1;
+        for (GaebPosition position : positions) {
+            while (usedNumbers.contains(Long.toString(next))) next++;
+            String number = Long.toString(next++);
+            usedNumbers.add(number);
+            addInternalService(boqId, number, position.getShortText(), position.getLongText(),
+                    position.getUnit(), position.getQuantity(), position.getUnitPrice());
+        }
+        return positions.size();
+    }
+
+    private void migrateLegacyServices() {
+        List<GaebInternalServiceEntity> legacy = internalServiceRepository.findByBoqIdIsNull();
+        if (legacy.isEmpty()) return;
+        GaebInternalBoqEntity boq = internalBoqRepository.findFirstByMasterTrue()
+                .orElseGet(() -> internalBoqRepository.save(
+                        new GaebInternalBoqEntity(UUID.randomUUID(), "Bisherige interne Leistungen", true)));
+        legacy.forEach(service -> service.setBoqId(boq.getId()));
+        for (var position : positionRepository.findAll()) {
+            if (position.getInternalServiceId() == null && position.getInternalServiceNumber() != null) {
+                legacy.stream().filter(service -> service.getServiceNumber().equals(position.getInternalServiceNumber()))
+                        .findFirst().ifPresent(service -> position.setInternalServiceId(service.getId()));
+            }
+        }
+    }
+
+    private GaebInternalBoqEntity requireInternalBoq(UUID id) {
+        return internalBoqRepository.findById(id)
+                .orElseThrow(() -> new EntityNotFoundException("Internes LV nicht gefunden: " + id));
+    }
+
+    private String nextServiceNumber() {
+        long value = 1;
+        while (internalServiceRepository.existsByServiceNumber(Long.toString(value))) value++;
+        return Long.toString(value);
+    }
+
+    private String normalizeOptionalText(String value, String field, int maxLength) {
+        String result = value == null ? "" : value;
+        if (result.length() > maxLength) throw new IllegalArgumentException(field + " ist zu lang.");
+        return result;
+    }
+
+    private void validateInternalValues(String unit, BigDecimal quantity, BigDecimal price) {
+        if (unit != null && unit.trim().length() > 20) throw new IllegalArgumentException("Die Einheit ist zu lang.");
+        for (BigDecimal number : new BigDecimal[] {quantity, price}) {
+            if (number != null) {
+                BigDecimal normalized = number.stripTrailingZeros();
+                if (number.signum() < 0 || normalized.scale() > 4
+                        || normalized.precision() - normalized.scale() > 14) {
+                    throw new IllegalArgumentException("Menge und EP müssen nichtnegative Zahlen mit höchstens 14 Vor- und 4 Nachkommastellen sein.");
+                }
+            }
+        }
     }
 
     public void deleteInternalService(UUID serviceId) {

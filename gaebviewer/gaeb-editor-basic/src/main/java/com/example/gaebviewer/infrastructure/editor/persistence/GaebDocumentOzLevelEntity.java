@@ -79,4 +79,13 @@ public class GaebDocumentOzLevelEntity {
     public String getFillCharacter() {
         return fillCharacter;
     }
+
+    public void updateDefinition(String label, int digits) {
+        this.levelLabel = label;
+        this.digits = digits;
+    }
+
+    public void setLevelNo(int levelNo) {
+        this.levelNo = levelNo;
+    }
 }

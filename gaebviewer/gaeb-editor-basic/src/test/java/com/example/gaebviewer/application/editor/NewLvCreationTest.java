@@ -1,6 +1,7 @@
 package com.example.gaebviewer.application.editor;
 
 import com.example.gaebviewer.EditorTestApplication;
+import com.example.gaebviewer.application.gaeb.GaebInfoTagReader;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebDocumentEntity;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -68,7 +69,13 @@ class NewLvCreationTest {
 
         GaebDocumentEntity document = service.createNewEmptyDocument(command);
         assertThat(document.getProjectNumber()).isEqualTo("P00001");
-        assertThat(document.getPrjId()).isEqualTo("P00001");
+        assertThat(document.getPrjId()).isNull();
+        assertThat(GaebInfoTagReader.readProjectFields(document.getHierarchyContent()))
+                .filteredOn(field -> field.name().equals("PrjID"))
+                .singleElement().extracting(GaebInfoTagReader.ProjectField::value).isEqualTo("");
+        assertThat(GaebInfoTagReader.readProjectFields(document.getHierarchyContent()))
+                .filteredOn(field -> field.name().equals("BidCommPerm") || field.name().equals("AlterBidPerm"))
+                .extracting(GaebInfoTagReader.ProjectField::value).containsExactly("Yes", "Yes");
         assertThat(document.getNamePrj()).isEqualTo("Projekt Alpha");
         assertThat(document.getNameValue()).isEqualTo("LV-Kurz");
         assertThat(document.getHierarchyLevelCount()).isEqualTo(2);
@@ -85,6 +92,24 @@ class NewLvCreationTest {
         );
         assertThatThrownBy(() -> service.createNewEmptyDocument(invalid))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void newLvDoesNotFillProjectFieldsFromInternalDefaults() {
+        NewLvCreationCommand command = new NewLvCreationCommand(
+                null, null, "1", null, null, null, null, "EUR", "Euro", null,
+                null, null, null, null, null, null,
+                null, null, null, null, null, null, null,
+                List.of(new NewLvOzLevelCommand(1, "Titel", 2, 1, "0")));
+        GaebDocumentEntity document = service.createNewEmptyDocument(command);
+        var fields = GaebInfoTagReader.readProjectFields(document.getHierarchyContent());
+        assertThat(fields).filteredOn(field -> !field.name().equals("BidCommPerm")
+                        && !field.name().equals("AlterBidPerm"))
+                .extracting(GaebInfoTagReader.ProjectField::value)
+                .allMatch(String::isEmpty);
+        assertThat(fields).filteredOn(field -> field.name().equals("BidCommPerm")
+                        || field.name().equals("AlterBidPerm"))
+                .extracting(GaebInfoTagReader.ProjectField::value).containsExactly("Yes", "Yes");
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.example.gaebviewer.application.editor;
 
 import com.example.gaebviewer.EditorTestApplication;
 import com.example.gaebviewer.domain.GaebBoQ;
+import com.example.gaebviewer.domain.GaebAreaData;
 import com.example.gaebviewer.domain.GaebPosition;
 import com.example.gaebviewer.domain.GaebProject;
 import com.example.gaebviewer.domain.GaebTextComplement;
@@ -10,6 +11,7 @@ import com.example.gaebviewer.infrastructure.editor.persistence.GaebDocumentOzLe
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorPositionEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorPositionExtraEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebAllowedUnitEntity;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -37,6 +39,57 @@ class GaebEditorPersistenceServiceTest {
     @Autowired
     private EditorApplicationService editorApplicationService;
 
+    @Autowired
+    private EntityManager entityManager;
+
+    @Test
+    void createsAreasOnlyInConfiguredLevelsAndEnforcesNumbersAndAlternatives() {
+        UUID id = service.createNewEmptyDocument("LV").getId();
+        GaebAreaData alternative = new GaebAreaData(1, "Filed", 10, 0, true, null);
+        assertThatThrownBy(() -> service.createArea(id, null, new AreaCreateCommand("1", "Ohne Stufe", alternative)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.addOzLevel(id, "\u0001Titel", 2, 1, "0", true))
+                .hasMessageContaining("XML-Zeichen");
+        service.addOzLevel(id, "Oberstufe", 2, 1, "0", true);
+        assertThatThrownBy(() -> service.createArea(id, null, new AreaCreateCommand("01", "Text\u0001", alternative)))
+                .hasMessageContaining("XML-Zeichen");
+        service.addOzLevel(id, "Unterstufe", 3, 1, "0", false);
+        GaebEditorPositionEntity first = service.createArea(id, null,
+                new AreaCreateCommand("01", "Zeile 1\nZeile 2\n\nAbsatz", alternative));
+        assertThatThrownBy(() -> service.updateHierarchyStageText(first.getId(), "Text\tTab"))
+                .hasMessageContaining("Tabulatoren");
+        assertThatThrownBy(() -> service.createArea(id, null, new AreaCreateCommand("1", "Doppelt", alternative)))
+                .hasMessageContaining("bereits vergeben");
+        assertThatThrownBy(() -> service.createArea(id, null, new AreaCreateCommand("AB", "Falsch", alternative)))
+                .hasMessageContaining("OZ");
+        assertThatThrownBy(() -> service.createArea(id, null, new AreaCreateCommand("02", "Alternative", alternative)))
+                .hasMessageContaining("Kombination");
+        GaebAreaData other = new GaebAreaData(0, null, 10, 1, false, new BigDecimal("5.5"));
+        GaebEditorPositionEntity child = service.createArea(id, first.getId(),
+                new AreaCreateCommand("A1", "Unterbereich", other));
+        assertThat(child.getPositionNumber()).isEqualTo("01.A1");
+        entityManager.flush();
+        entityManager.clear();
+        assertThat(service.areaData(service.loadPosition(child.getId()).orElseThrow())).isEqualTo(other);
+        assertThat(service.usedAlternativeNumbers(id).get(10)).containsExactlyInAnyOrder(0, 1);
+        service.removeAreaDiscount(id, child.getId());
+        assertThat(service.areaData(service.loadPosition(child.getId()).orElseThrow()).discountPercent()).isNull();
+        assertThat(service.areaData(service.loadPosition(child.getId()).orElseThrow()).alternativeSerial()).isEqualTo(1);
+        service.deletePosition(child.getId());
+        assertThat(service.usedAlternativeNumbers(id).get(10)).containsExactly(0);
+    }
+
+    @Test
+    void cannotCreateAreaAfterDeletingLastLevel() {
+        UUID id = service.createNewEmptyDocument("LV").getId();
+        service.addOzLevel(id, "Stufe", 2, 1, "0", true);
+        service.deleteHierarchyLevel(id, 1);
+        assertThat(service.loadHierarchyLevels(id)).isEmpty();
+        assertThatThrownBy(() -> service.createArea(id, null,
+                new AreaCreateCommand("1", "Bereich", new GaebAreaData(0, null, null, null, null, null))))
+                .hasMessageContaining("keine Stufe");
+    }
+
     @Test
     void importPersistsOriginalBytesUntouchedAndAStructuredPositionMirror() {
         byte[] original = "<GAEB>dummy original content</GAEB>".getBytes(StandardCharsets.UTF_8);
@@ -56,7 +109,172 @@ class GaebEditorPersistenceServiceTest {
         assertThat(positions.get(1).getPositionNumber()).isEqualTo("1.2");
         assertThat(service.loadOzLevels(document.getId())).hasSize(2)
                 .extracting(GaebDocumentOzLevelEntity::getLevelLabel)
-                .containsExactly("Stufe 1", "Stufe 2");
+                .containsExactly("Los", "Hauptabschnitt");
+    }
+
+    @Test
+    void importAndMetadataUpdatesKeepGaebPrjIdSeparateFromProjectNumber() {
+        byte[] original = """
+                <GAEB><PrjInfo><PrjID>0123456789ABCDEF0123456789ABCDEF</PrjID></PrjInfo></GAEB>
+                """.getBytes(StandardCharsets.UTF_8);
+        GaebDocumentEntity document = service.importDocument(original, "test.x81", sampleProject());
+        assertThat(document.getPrjId()).isEqualTo("0123456789ABCDEF0123456789ABCDEF");
+        assertThat(document.getProjectNumber()).isEqualTo("P00001");
+        GaebDocumentEntity updated = service.updateMetadataTags(document.getId(), java.util.Map.of(
+                "/GAEB[1]/PrjInfo[1]/PrjID[1]", "FEDCBA9876543210FEDCBA9876543210"));
+        assertThat(updated.getPrjId()).isEqualTo("FEDCBA9876543210FEDCBA9876543210");
+        assertThat(service.exportOriginalBytes(document.getId())).isEqualTo(original);
+    }
+
+    @Test
+    void newHierarchyLevelCanBeAddedAndUsedForStages() {
+        GaebDocumentEntity document = service.importDocument(
+                "<GAEB/>".getBytes(StandardCharsets.UTF_8), "test.d81", sampleProject(), true);
+        UUID documentId = document.getId();
+
+        assertThrows(IllegalArgumentException.class, () -> service.createHierarchyStages(
+                documentId, null, List.of(new HierarchyStageCreateCommand("9.1.1", "Zu tief"))));
+
+        service.addOzLevel(documentId, null, 2, 1, "0", false);
+
+        assertThat(service.loadOzLevels(documentId)).extracting(GaebDocumentOzLevelEntity::getLevelLabel)
+                .containsExactly("Abschnitt", "Los", "Hauptabschnitt");
+        assertThat(service.loadDocument(documentId).orElseThrow().getHierarchyLevelCount()).isEqualTo(3);
+        service.createHierarchyStages(documentId, null, List.of(
+                new HierarchyStageCreateCommand("9", "Los"),
+                new HierarchyStageCreateCommand("9.1", "Haupt"),
+                new HierarchyStageCreateCommand("9.1.1", "Abschnitt")));
+    }
+
+    @Test
+    void managesActualHierarchyDefinitionsAndProtectsUsedStages() {
+        String xml = """
+                <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA83/3.3"><BoQ><BoQInfo>
+                <BoQBkdn><Type>BoQLevel</Type><LblBoQBkdn>Erste</LblBoQBkdn><Length>2</Length><Num>No</Num></BoQBkdn>
+                <BoQBkdn><Type>BoQLevel</Type><LblBoQBkdn>Zweite</LblBoQBkdn><Length>2</Length><Num>No</Num></BoQBkdn>
+                <BoQBkdn><Type>BoQLevel</Type><LblBoQBkdn>Dritte</LblBoQBkdn><Length>2</Length><Num>No</Num></BoQBkdn>
+                <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn>
+                </BoQInfo><BoQBody/></BoQ></GAEB>
+                """;
+        byte[] original = xml.getBytes(StandardCharsets.UTF_8);
+        UUID id = service.importDocument(original, "test.d83", sampleProject()).getId();
+        assertThat(service.loadHierarchyLevels(id))
+                .extracting(level -> level.label()).containsExactly("Erste", "Zweite", "Dritte");
+        assertThatThrownBy(() -> service.deleteHierarchyLevel(id, 1))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("Positionen oder Gruppen");
+        assertThatThrownBy(() -> service.deleteHierarchyLevel(id, 2))
+                .isInstanceOf(IllegalStateException.class);
+        service.updateHierarchyLevel(id, 1, "Geändert", 3, true);
+        service.deleteHierarchyLevel(id, 3);
+        entityManager.flush();
+        entityManager.clear();
+
+        assertThat(service.loadHierarchyLevels(id)).hasSize(2)
+                .first().satisfies(level -> {
+                    assertThat(level.label()).isEqualTo("Geändert");
+                    assertThat(level.length()).isEqualTo(3);
+                    assertThat(level.numeric()).isTrue();
+                });
+        assertThat(service.loadOzLevels(id).get(0).getDigits()).isEqualTo(3);
+        assertThat(service.loadPositions(id)).hasSize(2);
+        assertThat(service.exportOriginalBytes(id)).isEqualTo(original);
+        assertThat(new String(service.loadDocument(id).orElseThrow().getHierarchyContent(), StandardCharsets.UTF_8))
+                .contains("<Type>Item</Type>").doesNotContain("Dritte");
+    }
+
+    @Test
+    void rejectsChangingStageWhenExistingNumbersWouldBeInvalid() {
+        String xml = """
+                <GAEB><BoQ><BoQInfo><BoQBkdn><Type>BoQLevel</Type><LblBoQBkdn>A</LblBoQBkdn>
+                <Length>2</Length><Num>No</Num></BoQBkdn></BoQInfo><BoQBody/></BoQ></GAEB>
+                """;
+        GaebProject project = sampleProject();
+        project.getBoqs().get(0).getPositions().get(0).setNumber("1A.1");
+        UUID id = service.importDocument(xml.getBytes(StandardCharsets.UTF_8), "test.d83", project).getId();
+        assertThatThrownBy(() -> service.updateHierarchyLevel(id, 1, "A", 2, true))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("1A.1");
+        assertThatThrownBy(() -> service.updateHierarchyLevel(id, 1, "A", 1, false))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("1A.1");
+        assertThat(service.loadHierarchyLevels(id).get(0).numeric()).isFalse();
+    }
+
+    @Test
+    void deletingUnusedMiddleStageKeepsRemainingDefinitionsAndOzsAligned() {
+        UUID id = service.createNewEmptyDocument("Leeres LV").getId();
+        service.addOzLevel(id, "Erste", 2, 1, "0", true);
+        service.addOzLevel(id, "Zweite", 3, 1, "0", false);
+        service.addOzLevel(id, "Dritte", 4, 1, "0", true);
+
+        service.deleteHierarchyLevel(id, 2);
+        entityManager.flush();
+        entityManager.clear();
+
+        assertThat(service.loadHierarchyLevels(id))
+                .extracting(level -> level.levelNo() + ":" + level.label())
+                .containsExactly("1:Erste", "2:Dritte");
+        assertThat(service.loadOzLevels(id))
+                .extracting(level -> level.getLevelNo() + ":" + level.getLevelLabel())
+                .containsExactly("1:Erste", "2:Dritte", "3:Ebene 1");
+        service.updateHierarchyLevel(id, 2, "Neu", 5, false);
+        assertThat(service.loadOzLevels(id).get(1).getDigits()).isEqualTo(5);
+        assertThat(service.loadPositions(id)).isEmpty();
+    }
+
+    @Test
+    void deletingAStageWithAGroupIsRejected() {
+        UUID id = service.createNewEmptyDocument("Leeres LV").getId();
+        service.addOzLevel(id, "Titel", 2, 1, "0", false);
+        service.createHierarchyStages(id, null, List.of(new HierarchyStageCreateCommand("01", "Gruppe")));
+
+        assertThatThrownBy(() -> service.deleteHierarchyLevel(id, 1))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("Positionen oder Gruppen");
+        assertThat(service.loadHierarchyLevels(id)).hasSize(1);
+    }
+
+    @Test
+    void addingHierarchyLevelPersistsOnlyTheDefinitionAndEnforcesGaebLimit() {
+        String xml = """
+                <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA83/3.3">
+                  <BoQ><BoQInfo>
+                    <BoQBkdn><Type>BoQLevel</Type><LblBoQBkdn>Vorhanden</LblBoQBkdn><Length>2</Length><Num>No</Num></BoQBkdn>
+                    <BoQBkdn><Type>Item</Type><Length>4</Length><Num>Yes</Num></BoQBkdn>
+                    <Totals/>
+                  </BoQInfo><BoQBody/></BoQ>
+                </GAEB>
+                """;
+        byte[] original = xml.getBytes(StandardCharsets.UTF_8);
+        GaebDocumentEntity document = service.importDocument(original, "test.d83", sampleProject());
+        UUID id = document.getId();
+        List<UUID> positionIds = service.loadPositions(id).stream().map(GaebEditorPositionEntity::getId).toList();
+        String label = "A".repeat(40);
+
+        service.addOzLevel(id, label, 14, 1, "0", true);
+
+        entityManager.flush();
+        entityManager.clear();
+        assertThat(service.loadPositions(id)).extracting(GaebEditorPositionEntity::getId).containsExactlyElementsOf(positionIds);
+        assertThat(service.exportOriginalBytes(id)).isEqualTo(original);
+        String working = new String(service.loadDocument(id).orElseThrow().getHierarchyContent(), StandardCharsets.UTF_8);
+        assertThat(working).containsPattern("<LblBoQBkdn>" + label
+                + "</LblBoQBkdn>\\s*<Length>14</Length>\\s*<Num>Yes</Num>");
+        assertThat(working.indexOf(label)).isLessThan(working.indexOf("<Type>Item</Type>"));
+
+        assertThatThrownBy(() -> service.addOzLevel(id, "X".repeat(41), 2, 1, "0", false))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.addOzLevel(id, "Zu lang", 15, 1, "0", false))
+                .isInstanceOf(IllegalArgumentException.class);
+        for (int i = 0; i < 4; i++) {
+            service.addOzLevel(id, "Weitere " + i, 2, 1, "0", false);
+        }
+        entityManager.flush();
+        entityManager.clear();
+        working = new String(service.loadDocument(id).orElseThrow().getHierarchyContent(), StandardCharsets.UTF_8);
+        assertThat(working).containsPattern("<LblBoQBkdn>Weitere 0</LblBoQBkdn>"
+                + "\\s*<Length>2</Length>\\s*<Num>No</Num>");
+        assertThatThrownBy(() -> service.addOzLevel(id, "Achte", 2, 1, "0", false))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("7");
+        assertThat(service.loadPositions(id)).extracting(GaebEditorPositionEntity::getId).containsExactlyElementsOf(positionIds);
     }
 
     @Test

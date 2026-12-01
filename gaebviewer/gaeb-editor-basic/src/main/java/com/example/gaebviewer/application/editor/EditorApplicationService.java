@@ -1,6 +1,9 @@
 package com.example.gaebviewer.application.editor;
 
 import com.example.gaebviewer.application.gaeb.GaebImportService;
+import com.example.gaebviewer.application.gaeb.GaebInfoTagReader;
+import com.example.gaebviewer.application.gaeb.GaebHierarchyLevel;
+import com.example.gaebviewer.domain.GaebAreaData;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebDocumentEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebDocumentOzLevelEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorPositionEntity;
@@ -11,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.io.ByteArrayInputStream;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -20,11 +24,14 @@ public class EditorApplicationService {
 
     private final GaebImportService gaebImportService;
     private final GaebEditorPersistenceService persistenceService;
+    private final GaebEditorSettingsService settingsService;
 
     public EditorApplicationService(GaebImportService gaebImportService,
-                                    GaebEditorPersistenceService persistenceService) {
+                                    GaebEditorPersistenceService persistenceService,
+                                    GaebEditorSettingsService settingsService) {
         this.gaebImportService = gaebImportService;
         this.persistenceService = persistenceService;
+        this.settingsService = settingsService;
     }
 
     public GaebDocumentEntity importProject(byte[] gaebBytes, String fileName, boolean editable) {
@@ -39,6 +46,41 @@ public class EditorApplicationService {
     public GaebDocumentEntity updateDocumentMetadata(UUID documentId, NewLvCreationCommand command) {
         requireDocument(documentId);
         return persistenceService.updateMetadata(documentId, command);
+    }
+
+    public GaebDocumentEntity updateDocumentMetadata(
+            UUID documentId, NewLvCreationCommand command, Map<String, String> tagValues) {
+        requireDocument(documentId);
+        persistenceService.updateMetadata(documentId, command);
+        return persistenceService.updateMetadataTags(documentId, tagValues);
+    }
+
+    @Transactional(readOnly = true)
+    public List<GaebInfoTagReader.XmlRecord> loadMetadataRecords(UUID documentId, String elementName) {
+        return GaebInfoTagReader.readRecords(requireDocument(documentId).getHierarchyContent(), elementName);
+    }
+
+    @Transactional(readOnly = true)
+    public List<GaebInfoTagReader.XmlRecord> loadMetadataContexts(UUID documentId, String elementName) {
+        return GaebInfoTagReader.readContainerContexts(
+                requireDocument(documentId).getHierarchyContent(), elementName);
+    }
+
+    public GaebDocumentEntity createMetadataRecord(
+            UUID documentId, String parentPath, String elementName, Map<String, String> values) {
+        requireDocument(documentId);
+        return persistenceService.createMetadataRecord(documentId, parentPath, elementName, values);
+    }
+
+    public GaebDocumentEntity updateMetadataRecord(
+            UUID documentId, String recordPath, Map<String, String> values) {
+        requireDocument(documentId);
+        return persistenceService.updateMetadataRecord(documentId, recordPath, values);
+    }
+
+    public GaebDocumentEntity deleteMetadataRecord(UUID documentId, String recordPath) {
+        requireDocument(documentId);
+        return persistenceService.deleteMetadataRecord(documentId, recordPath);
     }
 
     @Transactional(readOnly = true)
@@ -69,6 +111,19 @@ public class EditorApplicationService {
     @Transactional(readOnly = true)
     public List<GaebDocumentOzLevelEntity> loadOzLevels(UUID documentId) {
         return persistenceService.loadOzLevels(documentId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<GaebHierarchyLevel> loadHierarchyLevels(UUID documentId) {
+        return persistenceService.loadHierarchyLevels(documentId);
+    }
+
+    public void updateHierarchyLevel(UUID documentId, int levelNo, String label, int digits, boolean numeric) {
+        persistenceService.updateHierarchyLevel(documentId, levelNo, label, digits, numeric);
+    }
+
+    public void deleteHierarchyLevel(UUID documentId, int levelNo) {
+        persistenceService.deleteHierarchyLevel(documentId, levelNo);
     }
 
     public GaebDocumentEntity setEditableMode(UUID documentId, boolean editable) {
@@ -136,7 +191,18 @@ public class EditorApplicationService {
             persistenceService.updateInternalUnit(positionId, command.internalUnit());
         }
         if (command.internalServiceProvided()) {
+            var service = settingsService.findInternalServiceByNumber(command.internalServiceNumber());
+            if (service != null && !service.getId().equals(existing.getInternalServiceId())) {
+                if (settingsService.loadInternalServices().stream()
+                        .noneMatch(candidate -> candidate.getId().equals(service.getId()))) {
+                    throw new IllegalArgumentException("Neue Zuordnungen sind nur aus dem Stamm-LV möglich.");
+                }
+                if (command.unitPrice() == null && service.getUnitPrice() != null) {
+                    persistenceService.updateUnitPrice(positionId, service.getUnitPrice());
+                }
+            }
             persistenceService.updateInternalServiceNumber(positionId, command.internalServiceNumber());
+            persistenceService.updateInternalServiceId(positionId, service == null ? null : service.getId());
         }
         if (command.textAddition() != null) {
             persistenceService.upsertTextComplement(positionId, command.textAddition());
@@ -172,7 +238,31 @@ public class EditorApplicationService {
         if (referencePositionId != null) {
             requirePositionForProject(referencePositionId, documentId);
         }
+
         return persistenceService.createHierarchyStages(documentId, referencePositionId, commands);
+    }
+
+    public GaebEditorPositionEntity createArea(UUID documentId, UUID parentId, AreaCreateCommand command) {
+        return persistenceService.createArea(documentId, parentId, command);
+    }
+
+    @Transactional(readOnly = true)
+    public java.util.Map<Integer, java.util.Set<Integer>> usedAlternativeNumbers(UUID documentId) {
+        return persistenceService.usedAlternativeNumbers(documentId);
+    }
+
+    public GaebAreaData areaData(GaebEditorPositionEntity position) {
+        return persistenceService.areaData(position);
+    }
+
+    public void removeAreaDiscount(UUID documentId, UUID positionId) {
+        persistenceService.removeAreaDiscount(documentId, positionId);
+    }
+
+    public GaebDocumentOzLevelEntity addOzLevel(
+            UUID documentId, String label, int digits, int step, String fillCharacter, boolean numeric) {
+        requireDocument(documentId);
+        return persistenceService.addOzLevel(documentId, label, digits, step, fillCharacter, numeric);
     }
 
     public GaebEditorPositionEntity updateHierarchyStageText(UUID documentId, UUID positionId, String text) {

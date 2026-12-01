@@ -305,10 +305,12 @@ public class GaebView extends VerticalLayout {
                 try {
                     byte[] withPrices = gaebExportService.exportWithPrices(currentXmlBytes, allPositions);
                     byte[] converted  = gaebFormatConverter.convert(withPrices, format.getGaebVersion());
+                    gaebExportService.validateSchema(converted, format.getGaebVersion());
                     return new ByteArrayInputStream(converted);
                 } catch (Exception ex) {
                     LOGGER.error("GAEB-Export fehlgeschlagen", ex);
-                    return new ByteArrayInputStream(currentXmlBytes);
+                    throw new IllegalStateException("GAEB-Export fehlgeschlagen; das Dokument wurde nicht heruntergeladen.",
+                            ex);
                 }
             });
         }

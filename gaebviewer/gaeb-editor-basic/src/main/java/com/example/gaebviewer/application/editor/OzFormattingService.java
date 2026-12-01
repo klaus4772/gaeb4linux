@@ -5,6 +5,14 @@ import org.springframework.stereotype.Service;
 @Service
 public class OzFormattingService {
 
+    public static final int MAX_HIERARCHY_LEVELS = 7;
+    private static final String[] GAEB_LEVEL_NAMES =
+            {"Los", "Hauptabschnitt", "Abschnitt", "Unterabschnitt", "Titel"};
+
+    public static String defaultLevelLabel(int level) {
+        return level >= 1 && level <= GAEB_LEVEL_NAMES.length ? GAEB_LEVEL_NAMES[level - 1] : "Ebene " + level;
+    }
+
     public String formatLevelValue(int value, int digits, String fillCharacter) {
         if (digits < 1) {
             throw new IllegalArgumentException("digits must be >= 1");

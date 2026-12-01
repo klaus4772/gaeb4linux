@@ -4,7 +4,6 @@ import com.example.gaebviewer.application.editor.GaebEditorSettingsService;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorSettingOptionEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebEditorSettingsEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.GaebAllowedUnitEntity;
-import com.example.gaebviewer.infrastructure.editor.persistence.GaebInternalServiceEntity;
 import com.example.gaebviewer.infrastructure.editor.persistence.SettingOptionKey;
 import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.button.ButtonVariant;
@@ -34,14 +33,9 @@ public class SettingsView extends VerticalLayout {
     private final Grid<GaebAllowedUnitEntity> unitGrid = new Grid<>();
     private final TextField unitValueField = new TextField("Zugelassene Einheit");
     private final Select<Integer> unitDimensionSelect = new Select<>();
-    private final Grid<GaebInternalServiceEntity> internalServiceGrid = new Grid<>();
-    private final TextField serviceNumberField = new TextField("Interne Leistungsnummer");
-    private final TextField serviceShortTextField = new TextField("Kurztext");
-    private final TextArea serviceLongTextField = new TextArea("Langtext");
 
     private GaebEditorSettingOptionEntity selectedOption;
     private GaebAllowedUnitEntity selectedUnit;
-    private GaebInternalServiceEntity selectedInternalService;
 
     public SettingsView(GaebEditorSettingsService settingsService) {
         this.settingsService = settingsService;
@@ -90,28 +84,10 @@ public class SettingsView extends VerticalLayout {
         Button deleteUnit = new Button("Einheit löschen", event -> deleteUnit());
         add(new H2("Zugelassene Einheiten"), unitGrid, new HorizontalLayout(unitValueField, unitDimensionSelect),
                 new HorizontalLayout(addUnit, updateUnit, deleteUnit));
-        internalServiceGrid.addColumn(GaebInternalServiceEntity::getServiceNumber).setHeader("Leistungsnummer");
-        internalServiceGrid.addColumn(GaebInternalServiceEntity::getShortText).setHeader("Kurztext");
-        internalServiceGrid.addColumn(GaebInternalServiceEntity::getLongText).setHeader("Langtext");
-        internalServiceGrid.setHeight("320px");
-        internalServiceGrid.addSelectionListener(event -> {
-            selectedInternalService = event.getFirstSelectedItem().orElse(null);
-            serviceNumberField.setValue(selectedInternalService == null ? "" : selectedInternalService.getServiceNumber());
-            serviceShortTextField.setValue(selectedInternalService == null ? "" : selectedInternalService.getShortText());
-            serviceLongTextField.setValue(selectedInternalService == null ? "" : selectedInternalService.getLongText());
-        });
-        serviceLongTextField.setWidthFull();
-        serviceLongTextField.setHeight("120px");
-        Button addService = new Button("Leistung hinzufügen", event -> addInternalService());
-        Button updateService = new Button("Leistung bearbeiten", event -> updateInternalService());
-        Button deleteService = new Button("Leistung löschen", event -> deleteInternalService());
-        add(new H2("Interne Leistungen"), internalServiceGrid,
-                new HorizontalLayout(serviceNumberField, serviceShortTextField),
-                serviceLongTextField, new HorizontalLayout(addService, updateService, deleteService));
+        add(new InternalBoqSettings(settingsService));
         loadSettings();
         reloadOptions();
         reloadUnits();
-        reloadInternalServices();
     }
 
     private void loadSettings() {
@@ -223,46 +199,4 @@ public class SettingsView extends VerticalLayout {
         }
     }
 
-    private void reloadInternalServices() {
-        internalServiceGrid.setItems(settingsService.loadInternalServices());
-        selectedInternalService = null;
-        serviceNumberField.clear();
-        serviceShortTextField.clear();
-        serviceLongTextField.clear();
-    }
-
-    private void addInternalService() {
-        try {
-            settingsService.addInternalService(serviceNumberField.getValue(),
-                    serviceShortTextField.getValue(), serviceLongTextField.getValue());
-            reloadInternalServices();
-        } catch (Exception ex) {
-            Notification.show("Fehler: " + ex.getMessage());
-        }
-    }
-
-    private void updateInternalService() {
-        if (selectedInternalService == null) {
-            return;
-        }
-        try {
-            settingsService.updateInternalService(selectedInternalService.getId(), serviceNumberField.getValue(),
-                    serviceShortTextField.getValue(), serviceLongTextField.getValue());
-            reloadInternalServices();
-        } catch (Exception ex) {
-            Notification.show("Fehler: " + ex.getMessage());
-        }
-    }
-
-    private void deleteInternalService() {
-        if (selectedInternalService == null) {
-            return;
-        }
-        try {
-            settingsService.deleteInternalService(selectedInternalService.getId());
-            reloadInternalServices();
-        } catch (Exception ex) {
-            Notification.show("Fehler: " + ex.getMessage());
-        }
-    }
 }

@@ -11,6 +11,7 @@ public class GaebPosition {
     private String shortText;
     private String longText;
     private boolean hierarchyStage;
+    private GaebAreaData areaData;
 
     private BigDecimal quantity;
     private String unit;
@@ -36,6 +37,14 @@ public class GaebPosition {
 
     public boolean isHierarchyStage() {
         return hierarchyStage;
+    }
+
+    public GaebAreaData getAreaData() {
+        return areaData;
+    }
+
+    public void setAreaData(GaebAreaData areaData) {
+        this.areaData = areaData;
     }
 
     public BigDecimal getQuantity() {
