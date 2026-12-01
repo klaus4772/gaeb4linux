@@ -1,20 +1,30 @@
 package com.example.gaebviewer.domain;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
 
 public class GaebPosition {
 
     private String number;
+    private String originalNumber;
     private String shortText;
     private String longText;
+    private boolean hierarchyStage;
+    private GaebAreaData areaData;
 
     private BigDecimal quantity;
     private String unit;
 
     private BigDecimal unitPrice;
+    private final List<GaebTextComplement> bidderTextComplements = new ArrayList<>();
 
     public String getNumber() {
         return number;
+    }
+
+    public String getOriginalNumber() {
+        return originalNumber;
     }
 
     public String getShortText() {
@@ -23,6 +33,18 @@ public class GaebPosition {
 
     public String getLongText() {
         return longText;
+    }
+
+    public boolean isHierarchyStage() {
+        return hierarchyStage;
+    }
+
+    public GaebAreaData getAreaData() {
+        return areaData;
+    }
+
+    public void setAreaData(GaebAreaData areaData) {
+        this.areaData = areaData;
     }
 
     public BigDecimal getQuantity() {
@@ -37,8 +59,16 @@ public class GaebPosition {
         return unitPrice;
     }
 
+    public List<GaebTextComplement> getBidderTextComplements() {
+        return bidderTextComplements;
+    }
+
     public void setNumber(String number) {
         this.number = number;
+    }
+
+    public void setOriginalNumber(String originalNumber) {
+        this.originalNumber = originalNumber;
     }
 
     public void setShortText(String shortText) {
@@ -47,6 +77,10 @@ public class GaebPosition {
 
     public void setLongText(String longText) {
         this.longText = longText;
+    }
+
+    public void setHierarchyStage(boolean hierarchyStage) {
+        this.hierarchyStage = hierarchyStage;
     }
 
     public void setQuantity(BigDecimal quantity) {
@@ -61,10 +95,22 @@ public class GaebPosition {
         this.unitPrice = unitPrice;
     }
 
-    public BigDecimal getTotalPrice() {
-        if (quantity == null || unitPrice == null) {
-            return BigDecimal.ZERO;
+    public void setBidderTextComplements(List<GaebTextComplement> bidderTextComplements) {
+        this.bidderTextComplements.clear();
+        if (bidderTextComplements != null) {
+            this.bidderTextComplements.addAll(bidderTextComplements);
         }
-        return quantity.multiply(unitPrice);
+    }
+
+    public BigDecimal getTotalPrice() {
+        return GaebPriceCalculator.totalFor(quantity, unitPrice);
+    }
+
+    public boolean hasBidderTextComplements() {
+        return !bidderTextComplements.isEmpty();
+    }
+
+    public boolean hasMissingRequiredBidderTextComplements() {
+        return bidderTextComplements.stream().anyMatch(GaebTextComplement::isMissingRequiredValue);
     }
 }

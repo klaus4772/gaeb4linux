@@ -38,24 +38,58 @@ Eine benutzerfreundliche Web-Anwendung zur Anzeige und Verarbeitung von GAEB-Dat
    ```
    - Öffne deinen Browser und gehe zu http://localhost:8080
 
+## 🗄️ Datenbank
+
+Der GAEB-Editor speichert importierte Dateien und Änderungen standardmäßig dauerhaft in einer
+lokalen SQLite-Datenbank. Eine separate Datenbankinstallation ist dafür nicht erforderlich.
+
+### Lokaler Betrieb mit SQLite (Standard)
+
+Die Konfiguration liegt in `gaebviewer/gaeb-viewer-app/src/main/resources/application-sqlite.properties`.
+Die persistente Datenbankdatei `gaebviewer.db` wird im aktuellen Arbeitsverzeichnis angelegt.
+Der Speicherort kann über `GAEB_SQLITE_URL` gesetzt werden:
+
+```bash
+mvn -pl gaebviewer/gaeb-viewer-app -am package -DskipTests
+java -jar gaebviewer/gaeb-viewer-app/target/gaebviewer.jar
+```
+
+Beispiel für einen absoluten Pfad:
+
+```bash
+GAEB_SQLITE_URL=jdbc:sqlite:/var/lib/gaebviewer/gaebviewer.db java -jar gaebviewer.jar
+```
+
+Das Zielverzeichnis muss bereits existieren und für den Prozess beschreibbar sein.
+
+### Externes PostgreSQL
+
+Für den Betrieb mit einer separat verwalteten PostgreSQL-Datenbank das Profil `external-db`
+aktivieren. Profil- und Verbindungsparameter liegen in
+`gaebviewer/gaeb-viewer-app/src/main/resources/application-external-db.properties`;
+Verbindungswerte sollten über `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME` und
+`SPRING_DATASOURCE_PASSWORD` bereitgestellt werden:
+
+```bash
+SPRING_PROFILES_ACTIVE=external-db \
+SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/gaebeditor \
+SPRING_DATASOURCE_USERNAME=gaebeditor \
+SPRING_DATASOURCE_PASSWORD=... \
+java -jar gaebviewer.jar
+```
+
 ## 📋 Verfügbare Funktionen
 
 | Funktion | URL |
 |----------|-----|
 | **Startseite** | http://localhost:8080 |
 | **GAEB Viewer** | http://localhost:8080/gaeb |
-| **Span Remover** | http://localhost:8080/span-remover |
 
 ### GAEB Viewer
 - Upload von GAEB-Dateien (DA80, DA81, DA82, DA83, DA84, DA85, DA86, DA87)
 - Anzeige von Positionen und Texten
 - Export zu Excel (VOBB)
 - CSV-Import für Kostengruppen
-
-### Span Remover
-- Entfernt `<span>` Tags aus GAEB XML-Dateien
-- Behält den Textinhalt
-- Download der bereinigte Datei
 
 ## 🔧 Java-Installation (falls nötig)
 
@@ -170,7 +204,6 @@ Weitere Infos: Siehe `INSTALL_LINUX.md`
 
 - [Build-Anleitung](BUILD_INSTRUCTIONS.md) - Für Entwickler
 - [Linux-Installation](INSTALL_LINUX.md) - Für Server-Deployment
-- [GAEB Span Remover](GAEB_SPAN_REMOVER_README.md) - Tool-spezifische Infos
 
 ## 🐛 Bug-Reports & Feature Requests
 
@@ -194,4 +227,3 @@ Contributions sind willkommen! Bitte erstelle einen Pull Request.
 - Vaadin: 24.1.3
 
 **Zuletzt aktualisiert:** 2026-07-10
-
